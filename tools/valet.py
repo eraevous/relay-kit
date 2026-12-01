@@ -98,6 +98,8 @@ NEVER_PATHS = (
     ("netlify.toml", "deploy config"), ("serverless.yml", "deploy config"), ("cdk.json", "deploy config"),
     ("LICENSE*", "license"), ("LICENCE*", "license"), ("COPYING*", "license"), ("NOTICE*", "license"),
     ("CLA*", "license"),
+    ("*check_*", "check or guard"), ("*_check.*", "check or guard"), ("*guard*", "check or guard"),
+    ("*policy*", "check or guard"), ("*drift*", "check or guard"), ("*prepublish*", "check or guard"),
     ("AGENTS.md", "agent rules"), ("CLAUDE.md", "agent rules"), ("CHARTER.md", "agent rules"),
     ("CONTRIBUTING.md", "agent rules"), (".claude/*", "agent rules"),
 )
@@ -377,7 +379,7 @@ def read_facts(client, repo, pr, cfg, sleep=None, graphql=None):
         builder = m.group(1)
     return {"head_sha": head, "head_at": head_at, "ci": PRS.ci_state(get, repo, head),
             "mergeable": full.get("mergeable"), "files": sorted(set(names)),
-            "files_complete": not more and len(names) < MAX_FILES,
+            "files_complete": more is False and len(names) < MAX_FILES,   # None: the page limit hit, so unknown
             "changed_lines": int(full.get("additions") or 0) + int(full.get("deletions") or 0),
             "labels": [lb.get("name") for lb in pr.get("labels") or [] if isinstance(lb, dict) and lb.get("name")],
             "reviews": [r for r in reviews if isinstance(r, dict)],
@@ -523,15 +525,20 @@ def append(path, lines):
 
 def contract_paths(get, repo):
     """Spec and implementer paths of the repository's governance/contracts.json, if it has one: a change to a
-    contract needs the outside review its CONTRIBUTING asks for, so those paths are never routine."""
+    contract needs the outside review its CONTRIBUTING asks for, so those paths are never routine.
+    Returns None when the registry exists or may exist but can't be read: the caller then treats every PR
+    of the repository as not routine (fail closed). Only a 404 means "no registry"."""
     import base64
     try:
         got = get(f"repos/{repo}/contents/governance/contracts.json")
-        data = json.loads(base64.b64decode((got or {}).get("content") or "").decode("utf-8"))
     except Exception as x:
-        if refused(x) or isinstance(x, (ValueError, TypeError, UnicodeError)):
-            return []
-        raise
+        if not refused(x):
+            raise
+        return [] if "HTTP 404" in str(x) else None
+    try:
+        data = json.loads(base64.b64decode((got or {}).get("content") or "", validate=True).decode("utf-8"))
+    except (ValueError, TypeError, UnicodeError, AttributeError):
+        return None
     out = []
     for c in (data.get("contracts") if isinstance(data, dict) else None) or []:
         if isinstance(c, dict):
@@ -582,12 +589,18 @@ def run(root, client, repos=None, write=None, clones=None, ts=None, mode=None, g
                                   "why": "closed without merging after Valet armed auto-merge"})
             found = []
             contracts = contract_paths(client.get, repo)
+            never = list(cfg.get("never_paths") or []) if isinstance(cfg.get("never_paths"), list) else []
+            if isinstance(cfg.get("never_paths"), dict):   # {"*": [...], "owner/name": [...]}
+                never = list(cfg["never_paths"].get("*") or []) + list(cfg["never_paths"].get(repo) or [])
             for pr in prs:
                 if not isinstance(pr, dict) or pr.get("draft"):
                     continue
                 facts = read_facts(client, repo, pr, cfg, graphql=graphql)
                 cls = classify(pr.get("title"), facts["labels"], facts["files"], facts["files_complete"],
-                               cfg.get("never_paths") or [], contracts)
+                               never, contracts or [])
+                if contracts is None:
+                    cls = {"routine": False, "kind": None,
+                           "reasons": ["governance/contracts.json could not be read (fail closed)"] + cls["reasons"][:2]}
                 found.append((pr, facts, cls))
             ready_routine = []
             for pr, facts, cls in found:

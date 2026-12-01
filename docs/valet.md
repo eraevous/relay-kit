@@ -23,8 +23,10 @@ Fixed rules in code decide everything. No model judges a PR. When a rule can't t
   - secrets and deploy config;
   - licenses;
   - agent rules (`AGENTS.md`, `CLAUDE.md`, `CHARTER.md`, `CONTRIBUTING.md`, `.claude/`);
+  - checks and guards (`*check_*`, `*_check.*`, `*guard*`, `*policy*`, `*drift*`, `*prepublish*`), because a change to a check needs outside review;
   - any title starting `Decision:`.
   - every spec and implementer path that the repository's own `governance/contracts.json` lists, because a contract change needs the outside review its CONTRIBUTING asks for.
+    - If that file exists but can't be read, every PR in the repository is not routine (fail closed). Only a 404 means the repository has no contracts file.
 
   `never_paths` in the config adds patterns but can't remove these.
 - **Routine:**
@@ -71,7 +73,7 @@ Fixed rules in code decide everything. No model judges a PR. When a rule can't t
 | `repos` | `handoffs/.ledger.json` `repos` | The repositories to steward. |
 | `owner_logins` | `["eraevous"]` | Whose review is requested. An unsigned approval from these logins counts. |
 | `copilot_min_lines`, `copilot_paths` | `50`, `["src/", "tools/"]` | The Copilot threshold. |
-| `never_paths` | `[]` | Extra never-routine globs, for example `kairos/wake/*` in the records repository. |
+| `never_paths` | `[]` | Extra never-routine globs. Use a list for all repositories, or `{"*": [...], "owner/name": [...]}` to set them per repository. For example, `kairos/wake/*` in the records repository, or `tests/run_tests.py` in relay-kit, whose test runner carries its guards. |
 | `merge_method` | `squash` | The merge method auto-merge uses. |
 
 The DEC-20261201-3598 handoff forbids turning `live` on in any repository before the Valet PR merges.

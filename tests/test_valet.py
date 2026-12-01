@@ -157,11 +157,16 @@ class FakeClient:
                                             "body": "## What\nx\n\nAuthor: claude:relay-kit#wake-1"}
         self.prs = [pr(1, "Docs touch-up"), pr(2, "fix: workflow"), pr(3, "WIP", True)]
         self.files = {1: ["README.md"], 2: [".github/workflows/ci.yml"]}
+        self.contracts = None   # no registry: 404
 
     def get(self, path):
         self.stats["requests"] += 1
         if path.endswith("/ccr/review_threads"):
             return []
+        if path.endswith("/contents/governance/contracts.json"):
+            if self.contracts is None:
+                raise valet.Refused(f"GET {path}: HTTP 404: Not Found")
+            return self.contracts
         if "/commits/" in path and path.endswith("/check-runs?per_page=100"):
             return {"check_runs": [{"status": "completed", "conclusion": "success", "name": "t"}]}
         if path.endswith("/status"):
@@ -348,6 +353,55 @@ class CodexRoundOne(unittest.TestCase):
         self.assertFalse(ok)
         r["state"] = "COMMENTED"
         self.assertTrue(valet.readiness({}, facts(reviews=[r], issue_comments=[]), CFG)[0])
+
+
+class CodexRoundTwo(unittest.TestCase):
+    """Findings from Codex's review of ff6f890 on relay-kit #84."""
+
+    def test_check_and_guard_paths_are_not_routine(self):
+        """valet: checks and guards (check_*, *guard*, *policy*, drift, prepublish) are not routine, and per-repo never_paths apply"""
+        for path in ("tools/check_ledgers.py", "tools/drift_check.py", "governance/policy.json",
+                     "tools/prepublish_scan.py", "tests/test_guard.py"):
+            self.assertFalse(valet.classify("test: more", [], [path])["routine"], path)
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = pathlib.Path(tmp.name)
+        (root / "governance").mkdir()
+        (root / "governance" / "valet.json").write_text(json.dumps(
+            {"repos": ["o/r"], "never_paths": {"o/r": ["README.md"]}}))
+        run_line, rows = valet.run(root, FakeClient())
+        self.assertFalse(next(r for r in rows if r["number"] == 1)["class"]["routine"])
+
+    def test_unreadable_contract_registry_fails_closed(self):
+        """valet: a contract registry that can't be read (not a 404) makes every PR of the repo not routine"""
+        def limited(path):
+            raise valet.Refused(f"GET {path}: rate limited (until 2026-12-01T19:00:00Z)")
+        self.assertIsNone(valet.contract_paths(limited, "o/r"))
+        self.assertIsNone(valet.contract_paths(lambda path: {"content": "%%%not base64"}, "o/r"))
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = pathlib.Path(tmp.name)
+        (root / "governance").mkdir()
+        (root / "governance" / "valet.json").write_text(json.dumps({"repos": ["o/r"]}))
+        client = FakeClient()
+        client.contracts = {"content": "%%%not base64"}
+        run_line, rows = valet.run(root, client)
+        docs = next(r for r in rows if r["number"] == 1)
+        self.assertFalse(docs["class"]["routine"])
+        self.assertIn("fail closed", docs["class"]["reasons"][0])
+
+    def test_file_list_cut_by_the_page_limit_is_incomplete(self):
+        """valet: a file list whose completeness is unknown (pages() said None) counts as incomplete"""
+        client = FakeClient()
+        base_pages = client.pages
+
+        def pages(path, limit=100, **kw):
+            if path.endswith("/files"):
+                return [{"filename": "README.md"}], None
+            return base_pages(path, limit, **kw)
+        client.pages = pages
+        f = valet.read_facts(client, "o/r", client.prs[0], CFG, sleep=lambda s: None)
+        self.assertFalse(f["files_complete"])
 
 
 if __name__ == "__main__":
