@@ -131,13 +131,14 @@ def declared_kind(title, labels):
     return None, None
 
 
-def classify(title, labels, files, files_complete=True, extra_never=()):
+def classify(title, labels, files, files_complete=True, extra_never=(), contracts=()):
     """{"routine": bool, "kind": str|None, "reasons": [...]} from paths, title and labels alone."""
     reasons = []
     if (title or "").strip().lower().startswith("decision:"):
         reasons.append("title starts with 'Decision:'")
     for path in files:
-        for pattern, why in tuple(NEVER_PATHS) + tuple((p, "config never_paths") for p in extra_never):
+        for pattern, why in (tuple(NEVER_PATHS) + tuple((p, "config never_paths") for p in extra_never)
+                             + tuple((p, "contract spec or implementer (governance/contracts.json)") for p in contracts)):
             if match(path, pattern):
                 reasons.append(f"{why}: {path}")
                 break
@@ -161,8 +162,8 @@ def classify(title, labels, files, files_complete=True, extra_never=()):
 
 
 # ---------------- readiness ----------------
-COPILOT = ("copilot-pull-request-reviewer[bot]", "copilot", "copilot[bot]")
-CODEX = ("chatgpt-codex-connector[bot]",)
+COPILOT = ("copilot-pull-request-reviewer", "copilot")       # compared through bot()
+CODEX = ("chatgpt-codex-connector",)
 CODEX_STATE = re.compile(r"<!--\s*codex-review-state:v1\s*(\{.*?\})\s*-->", re.S)
 APPROVE_WORDS = ("APPROVED", "APPROVE", "LGTM")
 
@@ -171,6 +172,11 @@ def actor_parts(actor):
     """'claude:relay-kit#wake-1' -> ('claude:relay-kit', 'wake-1'); no session -> (lane, None)."""
     lane, _, session = (actor or "").strip().partition("#")
     return lane.lower(), (session or None)
+
+
+def bot(login):
+    """'copilot-pull-request-reviewer[bot]' and GraphQL's 'copilot-pull-request-reviewer' read the same."""
+    return (login or "").lower().removesuffix("[bot]")
 
 
 def same_builder(reviewer, builder):
@@ -189,7 +195,7 @@ def codex_states(comments):
     """Codex review-state blocks in issue comments: [{commit_sha, has_unresolved_findings, status, at}]."""
     out = []
     for c in comments:
-        if (c.get("user") or {}).get("login") not in CODEX:
+        if bot((c.get("user") or {}).get("login")) not in CODEX:
             continue
         for m in CODEX_STATE.finditer(c.get("body") or ""):
             try:
@@ -231,7 +237,7 @@ def readiness(pr, facts, cfg):
     head_at = facts.get("head_at") or ""
     for item in list(facts["reviews"]) + list(facts["issue_comments"]):
         login = ((item.get("user") or {}).get("login") or "")
-        if login in CODEX or login.lower() in COPILOT:
+        if bot(login) in CODEX or bot(login) in COPILOT or item.get("state") == "DISMISSED":
             continue
         at = item.get("submitted_at") or item.get("created_at") or ""
         body = item.get("body") or ""
@@ -263,9 +269,13 @@ def readiness(pr, facts, cfg):
         why.append(f"changes under {', '.join(sorted({d for d in cfg.get('copilot_paths') or [] for p in under if p.startswith(d)}))}")
     if any("security" in lb.lower() for lb in facts.get("labels") or []):
         why.append("security label")
-    copilot_reviews = [r for r in facts["reviews"] if ((r.get("user") or {}).get("login") or "").lower() in COPILOT]
-    copilot_pending = any(x.lower() in COPILOT for x in facts.get("requested") or [])
-    copilot_threads = [t for t in facts["threads"] if (t.get("first_author") or "").lower() in COPILOT]
+    threads = facts["threads"]
+    if threads is None:
+        missing.append("review threads could not be read")
+        threads = []
+    copilot_reviews = [r for r in facts["reviews"] if bot((r.get("user") or {}).get("login")) in COPILOT]
+    copilot_pending = any(bot(x) in COPILOT for x in facts.get("requested") or [])
+    copilot_threads = [t for t in threads if bot(t.get("first_author")) in COPILOT]
     if why:
         notes.append("Copilot required: " + ", ".join(why))
         if not copilot_reviews:
@@ -278,7 +288,7 @@ def readiness(pr, facts, cfg):
     if copilot_threads or any((r.get("body") or "").strip() and "changes recommended" in (r.get("body") or "").lower() for r in copilot_reviews):
         if not codex_clean:
             missing.append("Copilot fixes not re-reviewed by Codex on the head commit with no unresolved finding")
-    open_other = [t for t in facts["threads"] if not t.get("resolved") and t not in open_copilot]
+    open_other = [t for t in threads if not t.get("resolved") and t not in open_copilot]
     if open_other:
         who = sorted({t.get("first_author") or "?" for t in open_other})
         missing.append(f"{len(open_other)} unresolved review thread(s) ({', '.join(who)})")
@@ -288,7 +298,59 @@ def readiness(pr, facts, cfg):
 
 
 # ---------------- reading GitHub ----------------
-def read_facts(client, repo, pr, cfg, sleep=None):
+THREADS_QUERY = ("query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){"
+                 "pullRequest(number:$number){reviewThreads(first:100){totalCount nodes{isResolved isOutdated "
+                 "comments(first:1){nodes{author{login}}}}}}}}")
+
+
+def read_threads(get, graphql, repo, n, by_id):
+    """Review threads with their resolved flag and first author, or None when they can't be read.
+    GitHub serves threads through GraphQL only (PullRequest.reviewThreads); a Claude cloud session proxies
+    them at REST .../pulls/<n>/ccr/review_threads and blocks GraphQL, so that path is tried first."""
+    try:
+        got = get(f"repos/{repo}/pulls/{n}/ccr/review_threads")
+        if isinstance(got, list):
+            return [dict(t, first_author=by_id.get((t.get("comment_ids") or [None])[0]))
+                    for t in got if isinstance(t, dict)]
+    except Exception as x:
+        if not refused(x):
+            raise
+    try:
+        owner, name = repo.split("/", 1)
+        data = graphql(THREADS_QUERY, {"owner": owner, "name": name, "number": n})
+        conn = data["data"]["repository"]["pullRequest"]["reviewThreads"]
+        if conn.get("totalCount", 0) > len(conn.get("nodes") or []):
+            return None    # more than 100 threads: not all read, so not known to be resolved
+        out = []
+        for t in conn.get("nodes") or []:
+            first = ((t.get("comments") or {}).get("nodes") or [{}])[0] or {}
+            out.append({"resolved": bool(t.get("isResolved")), "outdated": bool(t.get("isOutdated")),
+                        "first_author": ((first.get("author") or {}).get("login"))})
+        return out
+    except Exception as x:
+        if not refused(x) and not isinstance(x, (KeyError, TypeError, ValueError, IndexError)):
+            raise
+        return None
+
+
+def gh_graphql(query, variables):
+    """One GraphQL call through the gh CLI. Raises Refused on failure."""
+    cmd = ["gh", "api", "graphql", "-f", f"query={query}"]
+    for k, v in variables.items():
+        cmd += ["-F" if isinstance(v, int) else "-f", f"{k}={v}"]
+    p = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=90)
+    if p.returncode:
+        raise Refused(f"graphql: {(p.stderr or p.stdout).strip()[:200]}")
+    try:
+        data = json.loads(p.stdout)
+    except ValueError:
+        raise Refused("graphql: response isn't JSON")
+    if data.get("errors"):
+        raise Refused(f"graphql: {str(data['errors'])[:200]}")
+    return data
+
+
+def read_facts(client, repo, pr, cfg, sleep=None, graphql=None):
     sleep = sleep or time.sleep
     get, pages = client.get, client.pages
     n, head = pr["number"], (pr.get("head") or {}).get("sha")
@@ -306,11 +368,7 @@ def read_facts(client, repo, pr, cfg, sleep=None):
     comments, _ = pages(f"repos/{repo}/issues/{n}/comments", limit=1000)
     inline, _ = pages(f"repos/{repo}/pulls/{n}/comments", limit=1000)
     by_id = {c.get("id"): ((c.get("user") or {}).get("login") or "") for c in inline if isinstance(c, dict)}
-    threads = []
-    for t in get(f"repos/{repo}/pulls/{n}/ccr/review_threads") or []:
-        if isinstance(t, dict):
-            ids = t.get("comment_ids") or []
-            threads.append(dict(t, first_author=by_id.get(ids[0]) if ids else None))
+    threads = read_threads(get, graphql or gh_graphql, repo, n, by_id)
     commit = get(f"repos/{repo}/commits/{head}") or {}
     head_at = (((commit.get("commit") or {}).get("committer") or {}).get("date")) or ""
     body = PRS.parse_body(pr.get("body"))
@@ -326,7 +384,7 @@ def read_facts(client, repo, pr, cfg, sleep=None):
             "issue_comments": [c for c in comments if isinstance(c, dict)], "threads": threads,
             "requested": [u.get("login") for u in pr.get("requested_reviewers") or [] if isinstance(u, dict)],
             "author": (pr.get("user") or {}).get("login"), "builder": builder,
-            "auto_merge": bool(full.get("auto_merge"))}
+            "auto_merge": bool(full.get("auto_merge")), "node_id": full.get("node_id") or pr.get("node_id")}
 
 
 def collisions(clone, base_ref, ready):
@@ -371,12 +429,30 @@ def gh_writer(method, path, fields):
 FOOTER = "\n\n---\n_Generated by [Claude Code](https://claude.ai/code)_"
 
 
-def act(write, repo, n, verdict, facts, cfg, prev):
+AUTO_MERGE = ("mutation($id:ID!,$method:PullRequestMergeMethod!){enablePullRequestAutoMerge("
+              "input:{pullRequestId:$id,mergeMethod:$method}){pullRequest{number}}}")
+
+
+def enable_auto_merge(write, graphql, repo, n, node_id, method):
+    """GitHub enables auto-merge through GraphQL (enablePullRequestAutoMerge). A Claude cloud session blocks
+    GraphQL and proxies it at REST PUT .../pulls/<n>/ccr/auto_merge, which is tried when GraphQL refuses."""
+    try:
+        if not node_id:
+            raise Refused("no node id for the GraphQL mutation")
+        graphql(AUTO_MERGE, {"id": node_id, "method": method.upper()})
+    except Exception as x:
+        if not refused(x):
+            raise
+        write("PUT", f"repos/{repo}/pulls/{n}/ccr/auto_merge", [("merge_method", method.lower())])
+
+
+def act(write, repo, n, verdict, facts, cfg, prev, graphql=None):
     """Perform one PR's action in live mode. Returns (action, error)."""
     try:
         if verdict["action"] == "enable-auto-merge":
             if not facts.get("auto_merge"):
-                write("PUT", f"repos/{repo}/pulls/{n}/ccr/auto_merge", [("merge_method", cfg.get("merge_method", "squash"))])
+                enable_auto_merge(write, graphql or gh_graphql, repo, n, facts.get("node_id"),
+                                  cfg.get("merge_method", "squash"))
             return "auto-merge-enabled", None
         owner = cfg.get("owner_logins", ["eraevous"])[0]
         did = []
@@ -445,7 +521,25 @@ def append(path, lines):
             f.write(json.dumps(x, ensure_ascii=False, sort_keys=True) + "\n")
 
 
-def run(root, client, repos=None, write=None, clones=None, ts=None, mode=None):
+def contract_paths(get, repo):
+    """Spec and implementer paths of the repository's governance/contracts.json, if it has one: a change to a
+    contract needs the outside review its CONTRIBUTING asks for, so those paths are never routine."""
+    import base64
+    try:
+        got = get(f"repos/{repo}/contents/governance/contracts.json")
+        data = json.loads(base64.b64decode((got or {}).get("content") or "").decode("utf-8"))
+    except Exception as x:
+        if refused(x) or isinstance(x, (ValueError, TypeError, UnicodeError)):
+            return []
+        raise
+    out = []
+    for c in (data.get("contracts") if isinstance(data, dict) else None) or []:
+        if isinstance(c, dict):
+            out += [p for p in [c.get("spec")] + list(c.get("implementers") or []) if isinstance(p, str) and p]
+    return sorted(set(out))
+
+
+def run(root, client, repos=None, write=None, clones=None, ts=None, mode=None, graphql=None):
     """One pass. Returns (run_line, pr_rows) where pr_rows has one verdict per open PR read."""
     root = pathlib.Path(root)
     if not (root / "governance").is_dir():
@@ -487,12 +581,13 @@ def run(root, client, repos=None, write=None, clones=None, ts=None, mode=None):
                                   "title": one.get("title"), "url": one.get("html_url"), "merged_at": None,
                                   "why": "closed without merging after Valet armed auto-merge"})
             found = []
+            contracts = contract_paths(client.get, repo)
             for pr in prs:
                 if not isinstance(pr, dict) or pr.get("draft"):
                     continue
-                facts = read_facts(client, repo, pr, cfg)
+                facts = read_facts(client, repo, pr, cfg, graphql=graphql)
                 cls = classify(pr.get("title"), facts["labels"], facts["files"], facts["files_complete"],
-                               cfg.get("never_paths") or [])
+                               cfg.get("never_paths") or [], contracts)
                 found.append((pr, facts, cls))
             ready_routine = []
             for pr, facts, cls in found:
@@ -520,7 +615,7 @@ def run(root, client, repos=None, write=None, clones=None, ts=None, mode=None):
                 prev = last.get((repo, n))
                 done, error = (None, None)
                 if live:
-                    done, error = act(write or gh_writer, repo, n, verdict, facts, cfg, prev)
+                    done, error = act(write or gh_writer, repo, n, verdict, facts, cfg, prev, graphql)
                 row = {"schema": SCHEMA, "kind": "pr", "ts": ts, "repo": repo, "number": n,
                        "title": pr.get("title"), "url": pr.get("html_url"), "head_sha": facts["head_sha"],
                        "class": {"routine": cls["routine"], "kind": cls["kind"], "reasons": cls["reasons"]},

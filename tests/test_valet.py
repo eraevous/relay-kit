@@ -289,5 +289,66 @@ class RunModes(unittest.TestCase):
         self.assertNotIn("o/r", text)
 
 
+class CodexRoundOne(unittest.TestCase):
+    """Findings from Codex's review of 48d2367 on relay-kit #84."""
+
+    def test_threads_fall_back_to_graphql_then_unknown(self):
+        """valet: review threads come from the session proxy, else GraphQL; unreadable threads block readiness"""
+        def no_proxy(path):
+            raise valet.Refused("GET ccr: HTTP 404")
+        gql = {"data": {"repository": {"pullRequest": {"reviewThreads": {"totalCount": 1, "nodes": [
+            {"isResolved": False, "isOutdated": False,
+             "comments": {"nodes": [{"author": {"login": "copilot-pull-request-reviewer"}}]}}]}}}}}
+        t = valet.read_threads(no_proxy, lambda q, v: gql, "o/r", 1, {})
+        self.assertEqual([{"resolved": False, "outdated": False, "first_author": "copilot-pull-request-reviewer"}], t)
+        ok, missing, _ = valet.readiness({}, facts(threads=t), CFG)
+        self.assertTrue(any("Copilot finding" in m for m in missing), missing)   # GraphQL's bot login, no [bot]
+
+        def no_graphql(q, v):
+            raise valet.Refused("graphql: blocked")
+        self.assertIsNone(valet.read_threads(no_proxy, no_graphql, "o/r", 1, {}))
+        ok, missing, _ = valet.readiness({}, facts(threads=None), CFG)
+        self.assertFalse(ok)
+        self.assertIn("review threads could not be read", missing)
+        many = {"data": {"repository": {"pullRequest": {"reviewThreads": {"totalCount": 101, "nodes": []}}}}}
+        self.assertIsNone(valet.read_threads(no_proxy, lambda q, v: many, "o/r", 1, {}))
+
+    def test_auto_merge_uses_graphql_then_proxy(self):
+        """valet: auto-merge is enabled by the GraphQL mutation; the REST proxy only when GraphQL refuses"""
+        writes, calls = [], []
+        valet.enable_auto_merge(lambda *a: writes.append(a), lambda q, v: calls.append(v), "o/r", 1, "PR_x", "squash")
+        self.assertEqual([{"id": "PR_x", "method": "SQUASH"}], calls)
+        self.assertEqual([], writes)
+
+        def refuse(q, v):
+            raise valet.Refused("graphql: blocked")
+        valet.enable_auto_merge(lambda *a: writes.append(a), refuse, "o/r", 1, "PR_x", "squash")
+        self.assertEqual([("PUT", "repos/o/r/pulls/1/ccr/auto_merge", [("merge_method", "squash")])], writes)
+
+    def test_contract_paths_are_not_routine(self):
+        """valet: a docs-only change to a contract spec listed in governance/contracts.json is not routine"""
+        import base64
+        doc = {"contracts": [{"spec": "docs/conversation-schema.md", "implementers": ["skills/x/SKILL.md"]}]}
+        got = {"content": base64.b64encode(json.dumps(doc).encode()).decode()}
+        paths = valet.contract_paths(lambda path: got, "o/r")
+        self.assertEqual(["docs/conversation-schema.md", "skills/x/SKILL.md"], paths)
+        c = valet.classify("docs: typo", [], ["docs/conversation-schema.md"], True, (), paths)
+        self.assertFalse(c["routine"])
+        self.assertIn("contract", c["reasons"][0])
+
+        def missing(path):
+            raise valet.Refused("GET contents: HTTP 404")
+        self.assertEqual([], valet.contract_paths(missing, "o/r"))
+
+    def test_dismissed_review_does_not_approve(self):
+        """valet: a dismissed review's LGTM doesn't count as approval"""
+        r = {"user": {"login": "eraevous"}, "state": "DISMISSED", "submitted_at": "2026-12-01T11:00:00Z",
+             "body": "LGTM\n\nReviewer: claude:research#s2", "commit_id": HEAD}
+        ok, missing, _ = valet.readiness({}, facts(reviews=[r], issue_comments=[]), CFG)
+        self.assertFalse(ok)
+        r["state"] = "COMMENTED"
+        self.assertTrue(valet.readiness({}, facts(reviews=[r], issue_comments=[]), CFG)[0])
+
+
 if __name__ == "__main__":
     unittest.main()

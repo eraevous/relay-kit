@@ -24,6 +24,7 @@ Fixed rules in code decide everything. No model judges a PR. When a rule can't t
   - licenses;
   - agent rules (`AGENTS.md`, `CLAUDE.md`, `CHARTER.md`, `CONTRIBUTING.md`, `.claude/`);
   - any title starting `Decision:`.
+  - every spec and implementer path that the repository's own `governance/contracts.json` lists, because a contract change needs the outside review its CONTRIBUTING asks for.
 
   `never_paths` in the config adds patterns but can't remove these.
 - **Routine:**
@@ -38,7 +39,7 @@ Fixed rules in code decide everything. No model judges a PR. When a rule can't t
 - It is approved by a reviewer that did not build it. Any one of these counts:
   - a GitHub `APPROVED` review on the head commit, from another login;
   - Codex's review state for the head commit (the `codex-review-state:v1` block Codex posts), completed with no unresolved finding;
-  - a review or comment stating APPROVED or LGTM, posted after the head commit and signed with an actor id other than the builder's (the `Author:` line in the PR body). Two ids count as the same builder when they share a lane and either one has no session. If the body names no `Author:`, Valet doesn't count an agent's approval;
+  - a review (not dismissed) or comment stating APPROVED or LGTM, posted after the head commit and signed with an actor id other than the builder's (the `Author:` line in the PR body). Two ids count as the same builder when they share a lane and either one has no session. If the body names no `Author:`, Valet doesn't count an agent's approval;
   - the owner's own unsigned approval.
 - Above the Copilot threshold, Copilot has reviewed it and every thread Copilot opened is resolved. The threshold is any of:
   - more than `copilot_min_lines` changed lines (default 50);
@@ -46,11 +47,13 @@ Fixed rules in code decide everything. No model judges a PR. When a rule can't t
   - a label containing `security`.
 - If Copilot found anything, Codex has reviewed the head commit and has no unresolved finding. The head commit contains every fix commit.
 - No review thread from anyone is unresolved.
+  - GitHub serves threads only through GraphQL. Valet tries the Claude session's REST proxy (`.../ccr/review_threads`) first, then GraphQL.
+  - Threads that can't be read, or more than 100 of them, keep the PR from being ready.
 - With `--clone`, a ready PR doesn't conflict with an older ready PR in the same repository. The check is `tools/merge_preflight.py`'s isolated merge simulation.
 
 **Action.**
 
-- **Routine and ready:** Valet enables GitHub auto-merge (squash by default).
+- **Routine and ready:** Valet enables GitHub auto-merge (squash by default). It uses GraphQL's `enablePullRequestAutoMerge`, and the session proxy (`PUT .../ccr/auto_merge`) only when GraphQL is refused.
 - **Otherwise:**
   - it asks the owner to review the PR, so it shows in his "Waiting for review" list. GitHub already lists PRs the owner opened, so those get no request;
   - it posts one comment line saying what's missing, but only when that line has changed since the last run.
