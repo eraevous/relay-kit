@@ -100,7 +100,7 @@ class Readiness(unittest.TestCase):
     def test_stated_approval_needs_another_builder(self):
         """valet: a stated APPROVED counts from another session, not from the builder or its lane without a session"""
         def say(signer, at="2026-12-01T11:00:00Z"):
-            return {"user": {"login": "eraevous"}, "created_at": at, "body": f"Review: APPROVED\n\nReviewer: {signer}"}
+            return {"user": {"login": "eraevous"}, "created_at": at, "body": f"Review: APPROVED (head {HEAD[:7]})\n\nReviewer: {signer}"}
         ok, _, notes = valet.readiness({}, facts(issue_comments=[say("claude:research#s2")]), CFG)
         self.assertTrue(ok, notes)
         self.assertFalse(valet.readiness({}, facts(issue_comments=[say("claude:relay-kit#wake-1")]), CFG)[0])
@@ -113,7 +113,7 @@ class Readiness(unittest.TestCase):
 
     def test_unsigned_owner_approval_counts(self):
         """valet: the owner's own unsigned LGTM after the head commit approves"""
-        c = {"user": {"login": "eraevous"}, "created_at": "2026-12-01T11:00:00Z", "body": "LGTM"}
+        c = {"user": {"login": "eraevous"}, "created_at": "2026-12-01T11:00:00Z", "body": f"LGTM {HEAD[:7]}"}
         self.assertTrue(valet.readiness({}, facts(issue_comments=[c]), CFG)[0])
 
     def test_copilot_threshold(self):
@@ -506,7 +506,7 @@ class RoundThree(unittest.TestCase):
     def test_untrusted_login_cannot_approve(self):
         """valet: an approval from a login outside owner_logins / trusted_logins doesn't count, whatever actor it claims"""
         c = {"user": {"login": "drive-by"}, "created_at": "2026-12-01T11:00:00Z",
-             "body": "APPROVED\n\nReviewer: claude:research#s2"}
+             "body": f"APPROVED {HEAD[:9]}\n\nReviewer: claude:research#s2"}
         r = {"user": {"login": "drive-by"}, "state": "APPROVED", "body": "", "submitted_at": "2026-12-01T11:00:00Z", "commit_id": HEAD}
         self.assertFalse(valet.readiness({}, facts(issue_comments=[c], reviews=[r]), CFG)[0])
         cfg = dict(CFG, trusted_logins=["drive-by"])
@@ -550,6 +550,21 @@ class AlreadyMergeable(unittest.TestCase):
         _, rows = valet.run(self.root, self.client(), write=lambda *a: writes.append(a), graphql=lambda q, v: None)
         self.assertIn(("PUT", "repos/o/r/pulls/1/merge", [("sha", HEAD), ("merge_method", "squash")]), writes)
         self.assertEqual("merged-directly", next(r for r in rows if r["number"] == 1)["action"])
+
+
+class SecurityRoundOne(unittest.TestCase):
+    """Codex security review of 9e9d2f3: a commit date can be backdated, so a comment approval must name the head."""
+
+    def test_comment_approval_must_name_the_head(self):
+        """valet: a later LGTM comment that doesn't name the head commit (or names another) approves nothing"""
+        plain = {"user": {"login": "eraevous"}, "created_at": "2026-12-01T11:00:00Z", "body": "LGTM"}
+        other = dict(plain, body="LGTM bbbbbbb")
+        named = dict(plain, body=f"LGTM for {HEAD[:7]}")
+        self.assertFalse(valet.readiness({}, facts(issue_comments=[plain]), CFG)[0])
+        self.assertFalse(valet.readiness({}, facts(issue_comments=[other]), CFG)[0])
+        self.assertTrue(valet.readiness({}, facts(issue_comments=[named]), CFG)[0])
+        self.assertTrue(valet.names_head(f"approved {HEAD}", HEAD))
+        self.assertFalse(valet.names_head("approved aaaaaa", HEAD))   # 6 characters is too short
 
 
 if __name__ == "__main__":

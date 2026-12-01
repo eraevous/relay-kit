@@ -199,6 +199,15 @@ def signed_by(body):
     return None
 
 
+SHA_WORD = re.compile(r"\b[0-9a-f]{7,40}\b")
+
+
+def names_head(body, head):
+    """Whether a comment names the head commit: a 7-to-40-character hex word that is a prefix of it."""
+    head = (head or "").lower()
+    return bool(head) and any(head.startswith(w) for w in SHA_WORD.findall((body or "").lower()))
+
+
 def same_builder(reviewer, builder):
     """A reviewer is the builder when the actor ids match, or the lanes match and either lacks a session
     (when unsure, the same)."""
@@ -274,6 +283,10 @@ def readiness(pr, facts, cfg):
             continue
         verdict = PRS.stated_verdict(c.get("body"))
         if not verdict:
+            continue
+        if verdict in APPROVE_WORDS and not names_head(c.get("body"), head):
+            # a commit date can be backdated, so a comment approves only the commit it names (7+ hex chars)
+            notes.append(f"{login}'s {verdict} comment not counted: it doesn't name the head commit {head[:7]}")
             continue
         signer = signed_by(c.get("body"))
         key = signer or f"login:{login.lower()}"
