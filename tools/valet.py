@@ -199,13 +199,14 @@ def signed_by(body):
     return None
 
 
-SHA_WORD = re.compile(r"\b[0-9a-f]{7,40}\b")
+SHA_WORD = re.compile(r"\b[0-9a-f]{40}\b|\b[0-9a-f]{64}\b")
 
 
 def names_head(body, head):
-    """Whether a comment names the head commit: a 7-to-40-character hex word that is a prefix of it."""
+    """Whether a comment names the head commit in full (40 or 64 hex characters). A short prefix can be
+    matched by a mined commit, so it doesn't count."""
     head = (head or "").lower()
-    return bool(head) and any(head.startswith(w) for w in SHA_WORD.findall((body or "").lower()))
+    return bool(head) and head in SHA_WORD.findall((body or "").lower())
 
 
 def same_builder(reviewer, builder):
@@ -285,8 +286,8 @@ def readiness(pr, facts, cfg):
         if not verdict:
             continue
         if verdict in APPROVE_WORDS and not names_head(c.get("body"), head):
-            # a commit date can be backdated, so a comment approves only the commit it names (7+ hex chars)
-            notes.append(f"{login}'s {verdict} comment not counted: it doesn't name the head commit {head[:7]}")
+            # a commit date can be backdated, so a comment approves only the commit it names in full
+            notes.append(f"{login}'s {verdict} comment not counted: it doesn't name the full head commit {head}")
             continue
         signer = signed_by(c.get("body"))
         key = signer or f"login:{login.lower()}"
@@ -331,6 +332,8 @@ def readiness(pr, facts, cfg):
         missing.append("review threads could not be read")
         threads = []
     copilot_reviews = [r for r in facts["reviews"] if bot((r.get("user") or {}).get("login")) in COPILOT]
+    if cfg.get("copilot_on_head") is True:   # stricter than DEC-221: Copilot must have seen the head itself
+        copilot_reviews = [r for r in copilot_reviews if r.get("commit_id") == head]
     copilot_pending = any(bot(x) in COPILOT for x in facts.get("requested") or [])
     copilot_threads = [t for t in threads if bot(t.get("first_author")) in COPILOT]
     if why:
@@ -578,7 +581,8 @@ def act(write, repo, n, verdict, facts, cfg, prev, graphql=None):
 # ---------------- config, ledger, run ----------------
 DEFAULTS = {"mode": "dry-run", "frozen": False, "repos": None, "owner_logins": ["eraevous"], "trusted_logins": [],
             "copilot_min_lines": 50, "copilot_paths": ["src/", "tools/"], "never_paths": [],
-            "merge_method": "squash", "direct_merge": False}
+            "merge_method": "squash", "direct_merge": False,
+            "copilot_on_head": False}
 
 
 def load_config(root):

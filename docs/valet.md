@@ -41,7 +41,7 @@ Fixed rules in code decide everything. No model judges a PR. When a rule can't t
 - It is approved by a reviewer that did not build it. Any one of these counts:
   - a GitHub `APPROVED` review on the head commit, from another login;
   - Codex's review state for the head commit (the `codex-review-state:v1` block Codex posts), completed with no unresolved finding;
-  - a review (not dismissed) or comment stating APPROVED or LGTM, posted after the head commit and naming it (7 or more characters of its SHA, because a commit date can be backdated) and signed with an actor id other than the builder's (the `Author:` line in the PR body). Two ids count as the same builder when they share a lane and either one has no session. If the body names no `Author:`, Valet doesn't count an agent's approval;
+  - a review (not dismissed) or comment stating APPROVED or LGTM, posted after the head commit and naming its full SHA (a commit date can be backdated, and a short prefix can be matched by a mined commit) and signed with an actor id other than the builder's (the `Author:` line in the PR body). Two ids count as the same builder when they share a lane and either one has no session. If the body names no `Author:`, Valet doesn't count an agent's approval;
   - the owner's own unsigned approval.
 - Above the Copilot threshold, Copilot has reviewed it and every thread Copilot opened is resolved. The threshold is any of:
   - more than `copilot_min_lines` changed lines (default 50);
@@ -81,6 +81,7 @@ Fixed rules in code decide everything. No model judges a PR. When a rule can't t
 | `copilot_min_lines`, `copilot_paths` | `50`, `["src/", "tools/"]` | The Copilot threshold. |
 | `never_paths` | `[]` | Extra never-routine globs. Use a list for all repositories, or `{"*": [...], "owner/name": [...]}` to set them per repository. For example, `kairos/wake/*` in the records repository, or `tests/run_tests.py` in relay-kit, whose test runner carries its guards. |
 | `merge_method` | `squash` | The merge method auto-merge uses. |
+| `copilot_on_head` | `false` | With `true`, the Copilot review must be of the head commit itself. The default follows DEC-221: a Copilot review of an earlier commit counts when Codex is clean on the head. |
 | `direct_merge` | `false` | GitHub won't arm auto-merge on a PR that can already merge (`mergeable_state` clean). With `true`, Valet merges such a routine, ready PR itself, pinned to the evaluated head (`sha`). With `false`, the PR goes to Zach with a line saying so. |
 
 The DEC-20261201-3598 handoff forbids turning `live` on in any repository before the Valet PR merges.
