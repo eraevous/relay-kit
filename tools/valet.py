@@ -103,7 +103,7 @@ NEVER_PATHS = (
     ("AGENTS.md", "agent rules"), ("CLAUDE.md", "agent rules"), ("CHARTER.md", "agent rules"),
     ("CONTRIBUTING.md", "agent rules"), (".claude/*", "agent rules"),
 )
-DOC_PATHS = ("*.md", "*.rst", "*.txt", "docs/*", "doc/*")
+DOC_PATHS = ("*.md", "*.rst", "docs/*", "doc/*")   # not *.txt: requirements.txt and constraints.txt are dependencies
 TEST_PATHS = ("tests/*", "test/*", "*/tests/*", "*/test/*", "test_*.py", "*_test.py", "*_test.go",
               "*.test.js", "*.test.ts", "*.spec.js", "*.spec.ts", "*.cjs.test")
 KINDS = {"fix": "fix", "bugfix": "fix", "bug": "fix", "hotfix": "fix", "test": "test", "tests": "test",
@@ -181,6 +181,23 @@ def bot(login):
     return (login or "").lower().removesuffix("[bot]")
 
 
+COMMENTS = _load("relaykit_comments_for_valet", "comments.py")
+LABELLED = COMMENTS.LABELLED
+
+
+def signed_by(body):
+    """The canonical actor id a review or comment is signed with: tools/comments.py's closing signature, else a
+    'Reviewer: <actor>' line anywhere (Markdown emphasis stripped). Incidental mentions don't count."""
+    sig = COMMENTS.signature(body)
+    if sig:
+        return sig
+    for ln in (body or "").replace("\r\n", "\n").split("\n"):
+        m = LABELLED.match(ln.strip())
+        if m:
+            return m.group(1)
+    return None
+
+
 def same_builder(reviewer, builder):
     """A reviewer is the builder when the actor ids match, or the lanes match and either lacks a session
     (when unsure, the same)."""
@@ -223,39 +240,60 @@ def readiness(pr, facts, cfg):
         missing.append("not mergeable" + (" (GitHub still computing)" if facts.get("mergeable") is None else " (conflicts with base)"))
     for c in facts.get("collisions") or []:
         missing.append(c)
-    # independent approval
+    if facts.get("partial"):
+        missing.append("review evidence read only in part (" + ", ".join(facts["partial"]) + ")")
+    if facts.get("head_moved"):
+        missing.append("head moved while Valet read the PR; evaluated on the next run")
+    # independent approval: each reviewer's latest verdict on the head commit counts, nothing earlier
     builder = facts.get("builder")
     owner_logins = {x.lower() for x in cfg.get("owner_logins") or []}
     author_login = (facts.get("author") or "").lower()
-    approvals = []
-    for r in facts["reviews"]:
-        login = ((r.get("user") or {}).get("login") or "")
-        if r.get("state") == "APPROVED" and r.get("commit_id") == head and login.lower() != author_login:
-            approvals.append(f"GitHub approval by {login}")
-    codex = [s for s in codex_states(facts["issue_comments"]) if s.get("commit_sha") == head]
-    codex_clean = any(s.get("status") == "completed" and s.get("has_unresolved_findings") is False for s in codex)
-    if codex_clean:
-        approvals.append("Codex review of the head commit, no unresolved findings")
     head_at = facts.get("head_at") or ""
-    for item in list(facts["reviews"]) + list(facts["issue_comments"]):
-        login = ((item.get("user") or {}).get("login") or "")
-        if bot(login) in CODEX or bot(login) in COPILOT or item.get("state") == "DISMISSED":
+    approvals, latest = [], {}
+    for r in facts["reviews"]:   # GitHub reviews: on the head commit, submitted, not dismissed
+        login = ((r.get("user") or {}).get("login") or "")
+        if bot(login) in CODEX or bot(login) in COPILOT or r.get("commit_id") != head \
+                or r.get("state") in (None, "PENDING", "DISMISSED"):
             continue
-        at = item.get("submitted_at") or item.get("created_at") or ""
-        body = item.get("body") or ""
-        verdict = PRS.stated_verdict(body)
-        if verdict not in APPROVE_WORDS or not head_at or at < head_at:
+        body = r.get("body") or ""
+        signer = signed_by(body)
+        stated = PRS.stated_verdict(body)
+        verdict = r.get("state") if r.get("state") in ("APPROVED", "CHANGES_REQUESTED") else stated
+        key = signer or f"login:{login.lower()}"
+        at = r.get("submitted_at") or ""
+        if verdict and (key not in latest or at >= latest[key][0]):
+            latest[key] = (at, verdict, signer, login, "review")
+    for c in facts["issue_comments"]:   # comments: after the head commit only
+        login = ((c.get("user") or {}).get("login") or "")
+        at = c.get("created_at") or ""
+        if bot(login) in CODEX or bot(login) in COPILOT or not head_at or at < head_at:
             continue
-        signer = next((m.group(1) for ln in body.split("\n") if (m := PRS.SIGNED.match(ln))), None)
-        if not signer and (m := PRS.ACTOR.search(body)):
-            signer = m.group(1)
+        verdict = PRS.stated_verdict(c.get("body"))
+        if not verdict:
+            continue
+        signer = signed_by(c.get("body"))
+        key = signer or f"login:{login.lower()}"
+        if key not in latest or at >= latest[key][0]:
+            latest[key] = (at, verdict, signer, login, "comment")
+    for key, (at, verdict, signer, login, kind) in sorted(latest.items()):
+        if verdict not in APPROVE_WORDS:
+            continue
         if signer:
             if builder and not same_builder(signer, builder):
-                approvals.append(f"stated {verdict} by {signer}")
+                approvals.append(f"{verdict} by {signer}")
             elif not builder:
                 notes.append(f"{signer}'s {verdict} not counted: the PR body names no Author:, so the builder is unknown")
         elif login.lower() in owner_logins:
-            approvals.append(f"stated {verdict} by the owner ({login})")
+            approvals.append(f"{verdict} by the owner ({login})")
+        elif kind == "review" and login.lower() != author_login and verdict == "APPROVED":
+            approvals.append(f"GitHub approval by {login}")
+    codex = sorted((s_ for s_ in codex_states(facts["issue_comments"]) if s_.get("commit_sha") == head),
+                   key=lambda s_: str(s_.get("at") or ""))
+    codex_latest = codex[-1] if codex else None   # the newest state for the head decides; an older one can't
+    codex_clean = bool(codex_latest and codex_latest.get("status") == "completed"
+                       and codex_latest.get("has_unresolved_findings") is False)
+    if codex_clean:
+        approvals.append("Codex review of the head commit, no unresolved findings")
     if not approvals:
         missing.append("no approval of the head commit from a reviewer that did not build it")
     else:
@@ -294,7 +332,7 @@ def readiness(pr, facts, cfg):
     if open_other:
         who = sorted({t.get("first_author") or "?" for t in open_other})
         missing.append(f"{len(open_other)} unresolved review thread(s) ({', '.join(who)})")
-    if any(s.get("has_unresolved_findings") for s in codex) and not codex_clean:
+    if codex_latest and codex_latest.get("has_unresolved_findings") and not codex_clean:
         missing.append("Codex reports unresolved findings on the head commit")
     return (not missing), missing, notes
 
@@ -335,12 +373,13 @@ def read_threads(get, graphql, repo, n, by_id):
         return None
 
 
-def gh_graphql(query, variables):
+def gh_graphql(query, variables, token=None):
     """One GraphQL call through the gh CLI. Raises Refused on failure."""
     cmd = ["gh", "api", "graphql", "-f", f"query={query}"]
     for k, v in variables.items():
         cmd += ["-F" if isinstance(v, int) else "-f", f"{k}={v}"]
-    p = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=90)
+    p = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=90,
+                       env=gh_env(token))
     if p.returncode:
         raise Refused(f"graphql: {(p.stderr or p.stdout).strip()[:200]}")
     try:
@@ -366,9 +405,13 @@ def read_facts(client, repo, pr, cfg, sleep=None, graphql=None):
     names = [f.get("filename") for f in files if isinstance(f, dict) and f.get("filename")]
     # a rename moves both paths: the old one counts too
     names += [f.get("previous_filename") for f in files if isinstance(f, dict) and f.get("previous_filename")]
-    reviews, _ = pages(f"repos/{repo}/pulls/{n}/reviews", limit=1000)
-    comments, _ = pages(f"repos/{repo}/issues/{n}/comments", limit=1000)
-    inline, _ = pages(f"repos/{repo}/pulls/{n}/comments", limit=1000)
+    partial = []
+    reviews, more_r = pages(f"repos/{repo}/pulls/{n}/reviews", limit=1000)
+    comments, more_c = pages(f"repos/{repo}/issues/{n}/comments", limit=1000)
+    inline, more_i = pages(f"repos/{repo}/pulls/{n}/comments", limit=1000)
+    for what, more_ in (("reviews", more_r), ("comments", more_c), ("inline comments", more_i)):
+        if more_ is not False:
+            partial.append(what)
     by_id = {c.get("id"): ((c.get("user") or {}).get("login") or "") for c in inline if isinstance(c, dict)}
     threads = read_threads(get, graphql or gh_graphql, repo, n, by_id)
     commit = get(f"repos/{repo}/commits/{head}") or {}
@@ -386,7 +429,9 @@ def read_facts(client, repo, pr, cfg, sleep=None, graphql=None):
             "issue_comments": [c for c in comments if isinstance(c, dict)], "threads": threads,
             "requested": [u.get("login") for u in pr.get("requested_reviewers") or [] if isinstance(u, dict)],
             "author": (pr.get("user") or {}).get("login"), "builder": builder,
-            "auto_merge": bool(full.get("auto_merge")), "node_id": full.get("node_id") or pr.get("node_id")}
+            "auto_merge": bool(full.get("auto_merge")), "node_id": full.get("node_id") or pr.get("node_id"),
+            "partial": partial,
+            "head_moved": bool(((full.get("head") or {}).get("sha")) and (full.get("head") or {}).get("sha") != head)}
 
 
 def collisions(clone, base_ref, ready):
@@ -406,23 +451,36 @@ def collisions(clone, base_ref, ready):
 
 
 def fetch_heads(clone, prs):
-    """git fetch pull/<n>/head for each PR into refs/valet/<n>. Returns the numbers fetched."""
+    """git fetch pull/<n>/head for each (n, sha) and check the evaluated commit is now present.
+    Returns the numbers whose exact evaluated commit is available; the simulation then uses that SHA."""
     got = []
-    for n in prs:
+    for n, sha in prs:
         p = subprocess.run(["git", "-C", str(clone), "fetch", "-q", "origin", f"+pull/{n}/head:refs/valet/{n}"],
                            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
-        if p.returncode == 0:
+        c = subprocess.run(["git", "-C", str(clone), "cat-file", "-e", f"{sha}^{{commit}}"],
+                           capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
+        if p.returncode == 0 and c.returncode == 0:
             got.append(n)
     return got
 
 
 # ---------------- writing GitHub (live mode only) ----------------
-def gh_writer(method, path, fields):
+def gh_env(token=None):
+    """The environment for gh: with a token, gh uses that token, not whatever account is signed in."""
+    env = dict(os.environ)
+    if token:
+        env["GH_TOKEN"] = token
+        env.pop("GITHUB_TOKEN", None)
+    return env
+
+
+def gh_writer(method, path, fields, token=None):
     """One REST write through the gh CLI. Raises Refused on failure."""
     cmd = ["gh", "api", "-X", method, path]
     for k, v in fields:
         cmd += ["-f", f"{k}={v}"]
-    p = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=90)
+    p = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=90,
+                       env=gh_env(token))
     if p.returncode:
         raise Refused(f"{method} {path}: {(p.stderr or p.stdout).strip()[:200]}")
     return p.stdout
@@ -431,17 +489,32 @@ def gh_writer(method, path, fields):
 FOOTER = "\n\n---\n_Generated by [Claude Code](https://claude.ai/code)_"
 
 
-AUTO_MERGE = ("mutation($id:ID!,$method:PullRequestMergeMethod!){enablePullRequestAutoMerge("
-              "input:{pullRequestId:$id,mergeMethod:$method}){pullRequest{number}}}")
+AUTO_MERGE = ("mutation($id:ID!,$method:PullRequestMergeMethod!,$head:GitObjectID!){enablePullRequestAutoMerge("
+              "input:{pullRequestId:$id,mergeMethod:$method,expectedHeadOid:$head}){pullRequest{number}}}")
+NO_AUTO_MERGE = ("mutation($id:ID!){disablePullRequestAutoMerge(input:{pullRequestId:$id}){pullRequest{number}}}")
 
 
-def enable_auto_merge(write, graphql, repo, n, node_id, method):
-    """GitHub enables auto-merge through GraphQL (enablePullRequestAutoMerge). A Claude cloud session blocks
-    GraphQL and proxies it at REST PUT .../pulls/<n>/ccr/auto_merge, which is tried when GraphQL refuses."""
+def disable_auto_merge(write, graphql, repo, n, node_id):
+    """Disarm: a PR Valet armed that is no longer routine and ready must not merge on GitHub's rules alone."""
     try:
         if not node_id:
             raise Refused("no node id for the GraphQL mutation")
-        graphql(AUTO_MERGE, {"id": node_id, "method": method.upper()})
+        graphql(NO_AUTO_MERGE, {"id": node_id})
+    except Exception as x:
+        if not refused(x):
+            raise
+        write("DELETE", f"repos/{repo}/pulls/{n}/ccr/auto_merge", [])
+
+
+def enable_auto_merge(write, graphql, repo, n, node_id, method, head=None):
+    """GitHub enables auto-merge through GraphQL (enablePullRequestAutoMerge). A Claude cloud session blocks
+    GraphQL and proxies it at REST PUT .../pulls/<n>/ccr/auto_merge, which is tried when GraphQL refuses."""
+    if not head:   # never arm without pinning the commit that was evaluated
+        raise Refused("no evaluated head commit: auto-merge not enabled")
+    try:
+        if not node_id:
+            raise Refused("no node id for the GraphQL mutation")
+        graphql(AUTO_MERGE, {"id": node_id, "method": method.upper(), "head": head})
     except Exception as x:
         if not refused(x):
             raise
@@ -454,23 +527,27 @@ def act(write, repo, n, verdict, facts, cfg, prev, graphql=None):
         if verdict["action"] == "enable-auto-merge":
             if not facts.get("auto_merge"):
                 enable_auto_merge(write, graphql or gh_graphql, repo, n, facts.get("node_id"),
-                                  cfg.get("merge_method", "squash"))
-            return "auto-merge-enabled", None
+                                  cfg.get("merge_method", "squash"), facts.get("head_sha"))
+            return "auto-merge-enabled", None, None
         owner = cfg.get("owner_logins", ["eraevous"])[0]
         did = []
+        if facts.get("auto_merge"):
+            disable_auto_merge(write, graphql or gh_graphql, repo, n, facts.get("node_id"))
+            did.append("auto-merge-disabled")
         if (facts.get("author") or "").lower() not in {x.lower() for x in cfg.get("owner_logins") or []} \
                 and owner not in (facts.get("requested") or []):
             write("POST", f"repos/{repo}/pulls/{n}/requested_reviewers", [("reviewers[]", owner)])
             did.append("review-requested")
         line = verdict["summary"]
-        if not prev or prev.get("summary") != line:
+        if not prev or prev.get("posted") != line:   # only a comment that was actually posted suppresses a repeat
             write("POST", f"repos/{repo}/issues/{n}/comments", [("body", f"Valet (DEC-20261201-3598): {line}{FOOTER}")])
             did.append("commented")
-        return "+".join(did) or "none", None
+            return "+".join(did), None, line
+        return "+".join(did) or "none", None, None
     except Exception as x:
         if not refused(x):
             raise
-        return "failed", str(x)[:300]
+        return "failed", str(x)[:300], None
 
 
 # ---------------- config, ledger, run ----------------
@@ -507,6 +584,26 @@ def last_by_pr(path):
                 continue
             if isinstance(x, dict) and x.get("kind") in ("pr", "merged"):
                 out[(x.get("repo"), x.get("number"))] = x
+    return out
+
+
+def armed_by_pr(path):
+    """PRs whose last arming (auto-merge-enabled, live) has no later merged line or disarm: {key: that pr line}.
+    Kept apart from the latest line, so a later dry-run row can't hide an armed PR's merge."""
+    out = {}
+    if path.exists():
+        for ln in path.read_text(encoding="utf-8").splitlines():
+            try:
+                x = json.loads(ln)
+            except ValueError:
+                continue
+            if not isinstance(x, dict):
+                continue
+            key = (x.get("repo"), x.get("number"))
+            if x.get("kind") == "pr" and x.get("action") == "auto-merge-enabled":
+                out[key] = x
+            elif x.get("kind") == "merged" or (x.get("kind") == "pr" and "auto-merge-disabled" in str(x.get("action"))):
+                out.pop(key, None)
     return out
 
 
@@ -568,14 +665,17 @@ def run(root, client, repos=None, write=None, clones=None, ts=None, mode=None, g
     repos = PRS.repos_of(root, repos or cfg.get("repos"))
     run_line["repos"] = repos
     last = last_by_pr(ledger)
+    armed = armed_by_pr(ledger)
     rows, lines = [], []
     for repo in repos:
         try:
-            prs, _ = client.pages(f"repos/{repo}/pulls?state=open&sort=created&direction=asc", limit=100)
+            prs, more = client.pages(f"repos/{repo}/pulls?state=open&sort=created&direction=asc", limit=1000)
+            if more is not False:
+                run_line.setdefault("partial", {})[repo] = f"read the oldest {len(prs)} open PRs; more may be open"
             # PRs Valet armed earlier and no longer open: record the merge (or that it closed unmerged)
             open_numbers = {p.get("number") for p in prs if isinstance(p, dict)}
-            for (r_, n_), prev in sorted(last.items(), key=lambda kv: str(kv[0][1])):
-                if r_ != repo or n_ in open_numbers or prev.get("kind") != "pr" or prev.get("action") != "auto-merge-enabled":
+            for (r_, n_), prev in sorted(armed.items(), key=lambda kv: str(kv[0][1])):
+                if r_ != repo or n_ in open_numbers:
                     continue
                 one = client.get(f"repos/{repo}/pulls/{n_}") or {}
                 if one.get("merged_at"):
@@ -609,8 +709,10 @@ def run(root, client, repos=None, write=None, clones=None, ts=None, mode=None, g
                     ready_routine.append((pr["number"], facts["head_sha"]))
             clash = {}
             if clones and repo in clones and len(ready_routine) > 1:
-                fetch_heads(clones[repo], [n for n, _ in ready_routine])
-                clash = collisions(clones[repo], None, [(n, f"refs/valet/{n}") for n, _ in ready_routine])
+                fetched = fetch_heads(clones[repo], ready_routine)
+                clash = {n: ["head not fetched for the merge simulation"] for n, _ in ready_routine if n not in fetched}
+                for n, more_ in collisions(clones[repo], None, [(n, sha) for n, sha in ready_routine if n in fetched]).items():
+                    clash.setdefault(n, []).extend(more_)
             for pr, facts, cls in found:
                 n = pr["number"]
                 facts["collisions"] = clash.get(n, [])
@@ -626,9 +728,9 @@ def run(root, client, repos=None, write=None, clones=None, ts=None, mode=None, g
                     summary = f"routine ({cls['kind']}) but missing: " + "; ".join(missing[:4])
                 verdict = {"action": action, "summary": summary}
                 prev = last.get((repo, n))
-                done, error = (None, None)
+                done, error, posted = (None, None, None)
                 if live:
-                    done, error = act(write or gh_writer, repo, n, verdict, facts, cfg, prev, graphql)
+                    done, error, posted = act(write or gh_writer, repo, n, verdict, facts, cfg, prev, graphql)
                 row = {"schema": SCHEMA, "kind": "pr", "ts": ts, "repo": repo, "number": n,
                        "title": pr.get("title"), "url": pr.get("html_url"), "head_sha": facts["head_sha"],
                        "class": {"routine": cls["routine"], "kind": cls["kind"], "reasons": cls["reasons"]},
@@ -636,6 +738,8 @@ def run(root, client, repos=None, write=None, clones=None, ts=None, mode=None, g
                        "mode": cfg["mode"], "action": done if live else "would-" + action}
                 if error:
                     row["error"] = error
+                if posted or (prev or {}).get("posted"):
+                    row["posted"] = posted or prev.get("posted")
                 rows.append(row)
                 keep = ("head_sha", "summary", "action", "mode")
                 if not prev or prev.get("kind") != "pr" or any(prev.get(k) != row.get(k) for k in keep):
@@ -667,6 +771,9 @@ def report(run_line, rows, private=()):
         out += ["## Not read", ""] + [f"- {r}: {e}" for r, e in sorted(run_line["failed"].items()) if r not in private]
         n_private = sum(r in private for r in run_line["failed"])
         out += ([f"- {n_private} private repositor{'y' if n_private == 1 else 'ies'}"] if n_private else []) + [""]
+    part = {r: e for r, e in (run_line.get("partial") or {}).items() if r not in private}
+    if part:
+        out += ["## Read in part", ""] + [f"- {r}: {e}" for r, e in sorted(part.items())] + [""]
     out += ["## Would auto-merge" if run_line["mode"] != "live" else "## Auto-merge enabled", ""]
     merge = [r for r in rows if r["action"] in ("would-enable-auto-merge", "auto-merge-enabled")]
     hidden = 0
@@ -723,10 +830,14 @@ def main(argv=None):
             print(f"valet: no token in ${a.token_env}", file=sys.stderr)
             return 1
         client = GH.Client(GH.token_transport(token))
+        write = lambda method, path, fields: gh_writer(method, path, fields, token)   # the same credential writes
+        graphql = lambda query, variables: gh_graphql(query, variables, token)
     else:
         client = GH.Client(GH.gh_transport())
+        write, graphql = gh_writer, gh_graphql
     try:
-        run_line, rows = run(a.root, client, a.repo or None, clones=clones, mode="dry-run" if a.dry_run else None)
+        run_line, rows = run(a.root, client, a.repo or None, write=write, clones=clones,
+                             mode="dry-run" if a.dry_run else None, graphql=graphql)
     except Exception as x:
         if not refused(x):
             raise

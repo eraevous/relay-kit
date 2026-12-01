@@ -321,14 +321,18 @@ class CodexRoundOne(unittest.TestCase):
     def test_auto_merge_uses_graphql_then_proxy(self):
         """valet: auto-merge is enabled by the GraphQL mutation; the REST proxy only when GraphQL refuses"""
         writes, calls = [], []
-        valet.enable_auto_merge(lambda *a: writes.append(a), lambda q, v: calls.append(v), "o/r", 1, "PR_x", "squash")
-        self.assertEqual([{"id": "PR_x", "method": "SQUASH"}], calls)
+        valet.enable_auto_merge(lambda *a: writes.append(a), lambda q, v: calls.append(v), "o/r", 1, "PR_x", "squash", HEAD)
+        self.assertEqual([{"id": "PR_x", "method": "SQUASH", "head": HEAD}], calls)   # pinned to the evaluated head
         self.assertEqual([], writes)
 
         def refuse(q, v):
             raise valet.Refused("graphql: blocked")
-        valet.enable_auto_merge(lambda *a: writes.append(a), refuse, "o/r", 1, "PR_x", "squash")
+        valet.enable_auto_merge(lambda *a: writes.append(a), refuse, "o/r", 1, "PR_x", "squash", HEAD)
         self.assertEqual([("PUT", "repos/o/r/pulls/1/ccr/auto_merge", [("merge_method", "squash")])], writes)
+        writes.clear()
+        with self.assertRaises(valet.Refused):
+            valet.enable_auto_merge(lambda *a: writes.append(a), lambda q, v: None, "o/r", 1, "PR_x", "squash", None)
+        self.assertEqual([], writes)
 
     def test_contract_paths_are_not_routine(self):
         """valet: a docs-only change to a contract spec listed in governance/contracts.json is not routine"""
@@ -402,6 +406,89 @@ class CodexRoundTwo(unittest.TestCase):
         client.pages = pages
         f = valet.read_facts(client, "o/r", client.prs[0], CFG, sleep=lambda s: None)
         self.assertFalse(f["files_complete"])
+
+
+class CopilotRoundOne(unittest.TestCase):
+    """Findings from Copilot's review of 36c65f4 on relay-kit #84."""
+
+    def review(self, state, body, at="2026-12-01T11:00:00Z", commit=HEAD, login="eraevous"):
+        return {"user": {"login": login}, "state": state, "body": body, "submitted_at": at, "commit_id": commit}
+
+    def test_latest_verdict_per_reviewer(self):
+        """valet: a reviewer's later CHANGES REQUESTED on the head cancels their earlier approval; other commits don't count"""
+        ok_ = self.review("COMMENTED", "Review: APPROVED\n\nReviewer: claude:research#s2", "2026-12-01T11:00:00Z")
+        no_ = self.review("COMMENTED", "Review: REQUEST CHANGES\n\nReviewer: claude:research#s2", "2026-12-01T12:00:00Z")
+        self.assertFalse(valet.readiness({}, facts(reviews=[ok_, no_], issue_comments=[]), CFG)[0])
+        self.assertTrue(valet.readiness({}, facts(reviews=[ok_], issue_comments=[]), CFG)[0])
+        old = self.review("COMMENTED", "Review: APPROVED\n\nReviewer: claude:research#s2", commit="b" * 40)
+        self.assertFalse(valet.readiness({}, facts(reviews=[old], issue_comments=[]), CFG)[0])
+
+    def test_latest_codex_state_decides(self):
+        """valet: a later Codex state with unresolved findings overrides an earlier clean one for the same head"""
+        clean = codex_comment()
+        dirty = dict(codex_comment(unresolved=True), created_at="2026-12-01T13:00:00Z")
+        ok, missing, _ = valet.readiness({}, facts(issue_comments=[clean, dirty]), CFG)
+        self.assertFalse(ok)
+        self.assertTrue(any("unresolved findings" in m for m in missing))
+
+    def test_markdown_signature_is_canonical(self):
+        """valet: 'Reviewer: **claude:relay-kit#wake-1**' is the builder; an incidental mention isn't a signature"""
+        own = {"user": {"login": "eraevous"}, "created_at": "2026-12-01T11:00:00Z",
+               "body": "APPROVED\n\nReviewer: **claude:relay-kit#wake-1**"}
+        self.assertFalse(valet.readiness({}, facts(issue_comments=[own]), CFG)[0])
+        mention = {"user": {"login": "eraevous"}, "created_at": "2026-12-01T11:00:00Z",
+                   "body": "LGTM, as claude:research#s2 said earlier.\n\nclaude:relay-kit#wake-1"}
+        self.assertFalse(valet.readiness({}, facts(issue_comments=[mention]), CFG)[0])
+
+    def test_head_moved_and_partial_evidence_block(self):
+        """valet: a head that moved during the read, or review evidence read in part, blocks readiness"""
+        self.assertFalse(valet.readiness({}, facts(head_moved=True), CFG)[0])
+        ok, missing, _ = valet.readiness({}, facts(partial=["inline comments"]), CFG)
+        self.assertFalse(ok)
+        self.assertTrue(any("read only in part" in m for m in missing))
+
+    def test_txt_is_not_docs(self):
+        """valet: requirements.txt is not documentation"""
+        self.assertFalse(valet.classify("Bump x", [], ["requirements.txt"])["routine"])
+
+    def test_disarm_and_posted_dedupe(self):
+        """valet: live mode disarms auto-merge on a PR that is no longer ready; a dry-run summary doesn't suppress the first live comment"""
+        f = facts(auto_merge=True, node_id="PR_x")
+        writes, calls = [], []
+        prev = {"summary": "x", "action": "would-request-review"}   # a dry-run row: nothing was posted
+        done, err, posted = valet.act(lambda *a: writes.append(a), "o/r", 2, {"action": "request-review", "summary": "x"},
+                                      f, CFG, prev, lambda q, v: calls.append((q, v)))
+        self.assertIn("auto-merge-disabled", done)
+        self.assertTrue(any("disablePullRequestAutoMerge" in q for q, _ in calls))
+        self.assertEqual("x", posted)
+        self.assertTrue(any(w[1] == "repos/o/r/issues/2/comments" for w in writes))
+
+    def test_armed_pr_merge_survives_a_later_dry_run_row(self):
+        """valet: a PR armed live and then re-read in dry-run still gets its merged line"""
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = pathlib.Path(tmp.name)
+        (root / "governance").mkdir()
+        (root / "governance" / "valet.json").write_text(json.dumps({"repos": ["o/r"]}))
+        rows = [{"kind": "pr", "repo": "o/r", "number": 9, "action": "auto-merge-enabled", "summary": "routine (docs)"},
+                {"kind": "pr", "repo": "o/r", "number": 9, "action": "would-enable-auto-merge", "summary": "routine (docs)"}]
+        (root / valet.LEDGER).write_text("".join(json.dumps(r) + "\n" for r in rows))
+        valet.run(root, FakeClient())
+        lines = [json.loads(x) for x in (root / valet.LEDGER).read_text().splitlines()]
+        self.assertEqual(1, sum(x["kind"] == "merged" for x in lines))
+
+    def test_open_pr_list_past_the_limit_is_reported(self):
+        """valet: open PRs past the page limit are reported as partial coverage, not silently dropped"""
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = pathlib.Path(tmp.name)
+        (root / "governance").mkdir()
+        (root / "governance" / "valet.json").write_text(json.dumps({"repos": ["o/r"]}))
+        client = FakeClient()
+        base_pages = client.pages
+        client.pages = lambda path, limit=100, **kw: (base_pages(path, limit, **kw)[0], None) if "/pulls?" in path else base_pages(path, limit, **kw)
+        run_line, _ = valet.run(root, client)
+        self.assertIn("o/r", run_line.get("partial") or {})
 
 
 if __name__ == "__main__":

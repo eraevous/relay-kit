@@ -48,6 +48,9 @@ Fixed rules in code decide everything. No model judges a PR. When a rule can't t
   - a path under one of `copilot_paths` (default `src/`, `tools/`);
   - a label containing `security`.
 - If Copilot found anything, Codex has reviewed the head commit and has no unresolved finding. The head commit contains every fix commit.
+- Each reviewer's **latest** verdict on the head commit counts, so a later request for changes cancels an earlier approval. Codex's newest state for the head decides.
+- Signatures are read with `tools/comments.py`'s closing-signature parser, so Markdown emphasis and passing mentions don't change who signed.
+- Review evidence must be read in full, and the head must not move while Valet reads the PR.
 - No review thread from anyone is unresolved.
   - GitHub serves threads only through GraphQL. Valet tries the Claude session's REST proxy (`.../ccr/review_threads`) first, then GraphQL.
   - Threads that can't be read, or more than 100 of them, keep the PR from being ready.
@@ -56,6 +59,8 @@ Fixed rules in code decide everything. No model judges a PR. When a rule can't t
 **Action.**
 
 - **Routine and ready:** Valet enables GitHub auto-merge (squash by default). It uses GraphQL's `enablePullRequestAutoMerge`, and the session proxy (`PUT .../ccr/auto_merge`) only when GraphQL is refused.
+  - The mutation pins `expectedHeadOid` to the evaluated commit. The session proxy can't pin it, which leaves a short race on that path only.
+- **Armed but no longer ready:** in live mode, Valet disables auto-merge again.
 - **Otherwise:**
   - it asks the owner to review the PR, so it shows in his "Waiting for review" list. GitHub already lists PRs the owner opened, so those get no request;
   - it posts one comment line saying what's missing, but only when that line has changed since the last run.
