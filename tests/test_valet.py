@@ -491,5 +491,27 @@ class CopilotRoundOne(unittest.TestCase):
         self.assertIn("o/r", run_line.get("partial") or {})
 
 
+class RoundThree(unittest.TestCase):
+    """Findings from Codex's review of f9b6459 and Copilot's later comments on 36c65f4."""
+
+    def test_wrapped_base64_registry(self):
+        """valet: the Contents API's newline-wrapped base64 decodes; malformed content still fails closed"""
+        import base64
+        doc = json.dumps({"contracts": [{"spec": "docs/" + "x" * 80 + ".md"}]}).encode()
+        b = base64.b64encode(doc).decode()
+        wrapped = "\n".join(b[i:i + 60] for i in range(0, len(b), 60)) + "\n"
+        self.assertEqual(["docs/" + "x" * 80 + ".md"], valet.contract_paths(lambda p: {"content": wrapped}, "o/r"))
+        self.assertIsNone(valet.contract_paths(lambda p: {"content": "%%%"}, "o/r"))
+
+    def test_untrusted_login_cannot_approve(self):
+        """valet: an approval from a login outside owner_logins / trusted_logins doesn't count, whatever actor it claims"""
+        c = {"user": {"login": "drive-by"}, "created_at": "2026-12-01T11:00:00Z",
+             "body": "APPROVED\n\nReviewer: claude:research#s2"}
+        r = {"user": {"login": "drive-by"}, "state": "APPROVED", "body": "", "submitted_at": "2026-12-01T11:00:00Z", "commit_id": HEAD}
+        self.assertFalse(valet.readiness({}, facts(issue_comments=[c], reviews=[r]), CFG)[0])
+        cfg = dict(CFG, trusted_logins=["drive-by"])
+        self.assertTrue(valet.readiness({}, facts(issue_comments=[c], reviews=[]), cfg)[0])
+
+
 if __name__ == "__main__":
     unittest.main()

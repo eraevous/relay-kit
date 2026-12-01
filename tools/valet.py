@@ -45,7 +45,8 @@ whose verdict or action changed since its last line, one `merged` line when a PR
 merged, and one `run` line per run. The daily sheet reads it for "what Valet merged and why".
 
 Never: merges itself, force-pushes, edits rulesets or settings, touches a PR on the never-merge list
-other than to request review. Standard library only. Exit 0 ok, 1 refused (bad config, unreadable root).
+other than to request review. Standard library only. Exit 0 ok, 1 refused (bad config, unreadable root),
+3 when a repository couldn't be read or a live action failed (both also in the ledger).
 """
 import argparse
 import datetime as dt
@@ -249,9 +250,12 @@ def readiness(pr, facts, cfg):
     owner_logins = {x.lower() for x in cfg.get("owner_logins") or []}
     author_login = (facts.get("author") or "").lower()
     head_at = facts.get("head_at") or ""
+    trusted = owner_logins | {x.lower() for x in cfg.get("trusted_logins") or []}
     approvals, latest = [], {}
-    for r in facts["reviews"]:   # GitHub reviews: on the head commit, submitted, not dismissed
+    for r in facts["reviews"]:   # GitHub reviews: on the head commit, submitted, not dismissed, by a trusted login
         login = ((r.get("user") or {}).get("login") or "")
+        if login.lower() not in trusted:   # anyone can comment on a public PR and claim an actor id
+            continue
         if bot(login) in CODEX or bot(login) in COPILOT or r.get("commit_id") != head \
                 or r.get("state") in (None, "PENDING", "DISMISSED"):
             continue
@@ -266,7 +270,7 @@ def readiness(pr, facts, cfg):
     for c in facts["issue_comments"]:   # comments: after the head commit only
         login = ((c.get("user") or {}).get("login") or "")
         at = c.get("created_at") or ""
-        if bot(login) in CODEX or bot(login) in COPILOT or not head_at or at < head_at:
+        if login.lower() not in trusted or not head_at or at < head_at:
             continue
         verdict = PRS.stated_verdict(c.get("body"))
         if not verdict:
@@ -551,7 +555,7 @@ def act(write, repo, n, verdict, facts, cfg, prev, graphql=None):
 
 
 # ---------------- config, ledger, run ----------------
-DEFAULTS = {"mode": "dry-run", "frozen": False, "repos": None, "owner_logins": ["eraevous"],
+DEFAULTS = {"mode": "dry-run", "frozen": False, "repos": None, "owner_logins": ["eraevous"], "trusted_logins": [],
             "copilot_min_lines": 50, "copilot_paths": ["src/", "tools/"], "never_paths": [],
             "merge_method": "squash"}
 
@@ -633,7 +637,8 @@ def contract_paths(get, repo):
             raise
         return [] if "HTTP 404" in str(x) else None
     try:
-        data = json.loads(base64.b64decode((got or {}).get("content") or "", validate=True).decode("utf-8"))
+        raw = re.sub(r"\s+", "", (got or {}).get("content") or "")   # the Contents API wraps base64 at 60 columns
+        data = json.loads(base64.b64decode(raw, validate=True).decode("utf-8"))
     except (ValueError, TypeError, UnicodeError, AttributeError):
         return None
     out = []
@@ -848,6 +853,10 @@ def main(argv=None):
         a.report.parent.mkdir(parents=True, exist_ok=True)
         a.report.write_text(text, encoding="utf-8")
     print(text)
+    failed_acts = sum(r.get("action") == "failed" for r in rows)
+    if run_line["failed"] or failed_acts:   # recorded in the ledger, and visible to a scheduler
+        print(f"valet: {len(run_line['failed'])} repositor(ies) not read, {failed_acts} action(s) failed", file=sys.stderr)
+        return 3
     return 0
 
 

@@ -77,6 +77,7 @@ Fixed rules in code decide everything. No model judges a PR. When a rule can't t
 | `frozen` | `false` | **The off switch** (Ground Control, DEC-20261201-EQQ2). When true, Valet reads and writes nothing on GitHub, logs one frozen run line, and exits 0. |
 | `repos` | `handoffs/.ledger.json` `repos` | The repositories to steward. |
 | `owner_logins` | `["eraevous"]` | Whose review is requested. An unsigned approval from these logins counts. |
+| `trusted_logins` | `[]` | Other GitHub logins whose reviews and comments can approve. Valet ignores any other login, whatever actor id it claims, because anyone can comment on a public PR. |
 | `copilot_min_lines`, `copilot_paths` | `50`, `["src/", "tools/"]` | The Copilot threshold. |
 | `never_paths` | `[]` | Extra never-routine globs. Use a list for all repositories, or `{"*": [...], "owner/name": [...]}` to set them per repository. For example, `kairos/wake/*` in the records repository, or `tests/run_tests.py` in relay-kit, whose test runner carries its guards. |
 | `merge_method` | `squash` | The merge method auto-merge uses. |
