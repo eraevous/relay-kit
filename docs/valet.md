@@ -81,6 +81,7 @@ Fixed rules in code decide everything. No model judges a PR. When a rule can't t
 | `copilot_min_lines`, `copilot_paths` | `50`, `["src/", "tools/"]` | The Copilot threshold. |
 | `never_paths` | `[]` | Extra never-routine globs. Use a list for all repositories, or `{"*": [...], "owner/name": [...]}` to set them per repository. For example, `kairos/wake/*` in the records repository, or `tests/run_tests.py` in relay-kit, whose test runner carries its guards. |
 | `merge_method` | `squash` | The merge method auto-merge uses. |
+| `direct_merge` | `false` | GitHub won't arm auto-merge on a PR that can already merge (`mergeable_state` clean). With `true`, Valet merges such a routine, ready PR itself, pinned to the evaluated head (`sha`). With `false`, the PR goes to Zach with a line saying so. |
 
 The DEC-20261201-3598 handoff forbids turning `live` on in any repository before the Valet PR merges.
 

@@ -513,5 +513,44 @@ class RoundThree(unittest.TestCase):
         self.assertTrue(valet.readiness({}, facts(issue_comments=[c], reviews=[]), cfg)[0])
 
 
+class AlreadyMergeable(unittest.TestCase):
+    """Codex P1 on 86dc7ee: GitHub refuses auto-merge on a PR that can merge now (mergeable_state clean)."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = pathlib.Path(tmp.name)
+        (self.root / "governance").mkdir()
+
+    def client(self):
+        c = FakeClient()
+        base_get = c.get
+
+        def get(path):
+            got = base_get(path)
+            if path == "repos/o/r/pulls/1":
+                got = dict(got, mergeable_state="clean")
+            return got
+        c.get = get
+        return c
+
+    def test_clean_without_direct_merge_goes_to_owner(self):
+        """valet: a routine, ready PR that is already mergeable isn't armed; with direct_merge off it goes to the owner"""
+        (self.root / "governance" / "valet.json").write_text(json.dumps({"repos": ["o/r"], "mode": "live"}))
+        writes = []
+        _, rows = valet.run(self.root, self.client(), write=lambda *a: writes.append(a), graphql=lambda q, v: None)
+        one = next(r for r in rows if r["number"] == 1)
+        self.assertIn("needs Zach's merge", one["summary"])
+        self.assertFalse(any("auto_merge" in w[1] or w[1].endswith("/merge") for w in writes), writes)
+
+    def test_clean_with_direct_merge_merges_pinned_to_head(self):
+        """valet: with direct_merge on, an already-mergeable routine ready PR is merged pinned to the evaluated head"""
+        (self.root / "governance" / "valet.json").write_text(json.dumps({"repos": ["o/r"], "mode": "live", "direct_merge": True}))
+        writes = []
+        _, rows = valet.run(self.root, self.client(), write=lambda *a: writes.append(a), graphql=lambda q, v: None)
+        self.assertIn(("PUT", "repos/o/r/pulls/1/merge", [("sha", HEAD), ("merge_method", "squash")]), writes)
+        self.assertEqual("merged-directly", next(r for r in rows if r["number"] == 1)["action"])
+
+
 if __name__ == "__main__":
     unittest.main()

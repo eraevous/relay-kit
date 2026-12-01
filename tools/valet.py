@@ -434,7 +434,7 @@ def read_facts(client, repo, pr, cfg, sleep=None, graphql=None):
             "requested": [u.get("login") for u in pr.get("requested_reviewers") or [] if isinstance(u, dict)],
             "author": (pr.get("user") or {}).get("login"), "builder": builder,
             "auto_merge": bool(full.get("auto_merge")), "node_id": full.get("node_id") or pr.get("node_id"),
-            "partial": partial,
+            "partial": partial, "merge_state": (full.get("mergeable_state") or "").lower(),
             "head_moved": bool(((full.get("head") or {}).get("sha")) and (full.get("head") or {}).get("sha") != head)}
 
 
@@ -528,6 +528,14 @@ def enable_auto_merge(write, graphql, repo, n, node_id, method, head=None):
 def act(write, repo, n, verdict, facts, cfg, prev, graphql=None):
     """Perform one PR's action in live mode. Returns (action, error)."""
     try:
+        if verdict["action"] == "merge-directly":
+            # GitHub refuses auto-merge on a PR that can merge now (mergeable_state clean). Only with
+            # direct_merge: true does Valet merge it itself, pinned to the evaluated head with `sha`.
+            if not facts.get("head_sha"):
+                raise Refused("no evaluated head commit: not merged")
+            write("PUT", f"repos/{repo}/pulls/{n}/merge",
+                  [("sha", facts["head_sha"]), ("merge_method", cfg.get("merge_method", "squash").lower())])
+            return "merged-directly", None, None
         if verdict["action"] == "enable-auto-merge":
             if not facts.get("auto_merge"):
                 enable_auto_merge(write, graphql or gh_graphql, repo, n, facts.get("node_id"),
@@ -557,7 +565,7 @@ def act(write, repo, n, verdict, facts, cfg, prev, graphql=None):
 # ---------------- config, ledger, run ----------------
 DEFAULTS = {"mode": "dry-run", "frozen": False, "repos": None, "owner_logins": ["eraevous"], "trusted_logins": [],
             "copilot_min_lines": 50, "copilot_paths": ["src/", "tools/"], "never_paths": [],
-            "merge_method": "squash"}
+            "merge_method": "squash", "direct_merge": False}
 
 
 def load_config(root):
@@ -604,7 +612,7 @@ def armed_by_pr(path):
             if not isinstance(x, dict):
                 continue
             key = (x.get("repo"), x.get("number"))
-            if x.get("kind") == "pr" and x.get("action") == "auto-merge-enabled":
+            if x.get("kind") == "pr" and x.get("action") in ("auto-merge-enabled", "merged-directly"):
                 out[key] = x
             elif x.get("kind") == "merged" or (x.get("kind") == "pr" and "auto-merge-disabled" in str(x.get("action"))):
                 out.pop(key, None)
@@ -722,7 +730,13 @@ def run(root, client, repos=None, write=None, clones=None, ts=None, mode=None, g
                 n = pr["number"]
                 facts["collisions"] = clash.get(n, [])
                 ready, missing, notes = readiness(pr, facts, cfg)
-                if cls["routine"] and ready:
+                if cls["routine"] and ready and facts.get("merge_state") == "clean" and cfg.get("direct_merge") is True:
+                    action, summary = "merge-directly", f"routine ({cls['kind']}) and ready, already mergeable: merged directly"
+                elif cls["routine"] and ready and facts.get("merge_state") == "clean":
+                    action = "request-review"
+                    summary = (f"routine ({cls['kind']}) and ready, but GitHub won't arm auto-merge on a PR that can merge "
+                               "now, and direct_merge is off: needs Zach's merge")
+                elif cls["routine"] and ready:
                     action, summary = "enable-auto-merge", f"routine ({cls['kind']}) and ready: auto-merge"
                 elif not cls["routine"]:
                     action = "request-review"
@@ -780,7 +794,7 @@ def report(run_line, rows, private=()):
     if part:
         out += ["## Read in part", ""] + [f"- {r}: {e}" for r, e in sorted(part.items())] + [""]
     out += ["## Would auto-merge" if run_line["mode"] != "live" else "## Auto-merge enabled", ""]
-    merge = [r for r in rows if r["action"] in ("would-enable-auto-merge", "auto-merge-enabled")]
+    merge = [r for r in rows if r["action"] in ("would-enable-auto-merge", "auto-merge-enabled", "would-merge-directly", "merged-directly")]
     hidden = 0
     for r in merge:
         if r["repo"] in private:
@@ -804,7 +818,7 @@ def report(run_line, rows, private=()):
         k = by_repo.setdefault("private repositories" if r["repo"] in private else r["repo"], [0, 0, 0])
         k[0] += 1
         k[1] += r["class"]["routine"]
-        k[2] += r["action"] in ("would-enable-auto-merge", "auto-merge-enabled")
+        k[2] += r["action"] in ("would-enable-auto-merge", "auto-merge-enabled", "would-merge-directly", "merged-directly")
     out += ["", "| Repository | Open PRs | Routine | Would merge |", "|---|---|---|---|"]
     out += [f"| {repo} | {a} | {b} | {c} |" for repo, (a, b, c) in sorted(by_repo.items())]
     return "\n".join(out) + "\n"
