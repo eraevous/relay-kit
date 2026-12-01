@@ -2198,6 +2198,7 @@ if __name__ == "__main__":
     export_tests("test_budget")
     export_tests("test_usage")
     export_tests("test_telemetry")
+    export_tests("test_valet")
     export_tests("test_comments")
     export_tests("test_prepublish_scan")
     export_tests("test_dec_hash_ids")

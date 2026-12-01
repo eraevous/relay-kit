@@ -1,0 +1,636 @@
+#!/usr/bin/env python3
+"""Valet: the merge steward (DEC-20261201-3598, adopting DEC-221's tiered-merge rules).
+
+    relay-kit valet --root RECORDS [--repo OWNER/NAME ...] [--report FILE] [--clone OWNER/NAME=PATH ...]
+
+For each open, non-draft pull request in the repositories listed in handoffs/.ledger.json (or given with
+--repo), Valet decides two things by fixed rules in this file, never by a model's judgment:
+
+1. **Routine or not** (`classify`), from the changed paths, the title and the labels.
+   - Never routine, whatever the size: purpose files, governance/ and decision or challenge ledgers,
+     .aec/ records, rulesets, workflows and other CI config (all of .github/), secrets and deploy config,
+     licenses, agent rules (AGENTS.md, CLAUDE.md, CHARTER.md, CONTRIBUTING.md, .claude/), and any title
+     starting "Decision:". The config can add patterns (`never_paths`); it can't remove these.
+   - Routine: every changed path is docs or tests, or the PR declares itself a fix, test, docs or
+     refactor (a conventional title prefix such as "fix:" or "refactor(cli):", or a label of that name).
+   - When unsure, not routine: undeclared code changes, a file list that couldn't be read in full,
+     more files than GitHub lists (3000).
+2. **Ready or not** (`readiness`):
+   - CI green on the head commit; GitHub reports it mergeable;
+   - approved by a reviewer that did not build it: a GitHub APPROVED review on the head commit by
+     another login, a Codex review state for the head commit that completed with no unresolved finding,
+     or a review or comment stating APPROVED / LGTM after the head commit, signed with an actor id other
+     than the builder's (the PR body's Author: line);
+   - above the Copilot threshold (more than `copilot_min_lines` changed lines, a path under one of
+     `copilot_paths` (src/, tools/), or a label containing "security"): a Copilot review exists, it is not
+     still pending, and every thread it opened is resolved;
+   - when Copilot found anything: Codex has reviewed the head commit (which contains every fix) and its
+     review state shows no unresolved finding;
+   - no unresolved review thread from anyone.
+
+Then, per PR: routine and ready -> enable GitHub auto-merge (live) or report that it would (dry-run).
+Anything else -> ask the owner to review it, so it shows in their "Waiting for review" list, with one
+comment line saying what is missing (live; only when that line changed), or report that it would.
+
+**Modes** (governance/valet.json, one line each):
+- `"mode": "dry-run"` (the default, and what a missing or unreadable config means): reads GitHub, writes
+  nothing to GitHub, appends to the ledger with `would-` actions.
+- `"mode": "live"`: performs the actions. DEC-20261201-3598's handoff forbids turning this on in any repo
+  before the Valet PR merges.
+- `"frozen": true`: the single off switch (Ground Control, DEC-20261201-EQQ2). Valet reads nothing and
+  writes nothing to GitHub, appends one `run` line saying it was frozen, and exits 0.
+
+**Ledger**: governance/valet-ledger.jsonl, append-only, schema relay-kit/valet@1. One `pr` line per PR
+whose verdict or action changed since its last line, one `merged` line when a PR Valet armed is seen
+merged, and one `run` line per run. The daily sheet reads it for "what Valet merged and why".
+
+Never: merges itself, force-pushes, edits rulesets or settings, touches a PR on the never-merge list
+other than to request review. Standard library only. Exit 0 ok, 1 refused (bad config, unreadable root).
+"""
+import argparse
+import datetime as dt
+import fnmatch
+import importlib.util
+import json
+import os
+import pathlib
+import re
+import subprocess
+import sys
+import time
+
+SCHEMA = "relay-kit/valet@1"
+CONFIG = "governance/valet.json"
+LEDGER = "governance/valet-ledger.jsonl"
+HERE = pathlib.Path(__file__).resolve().parent
+
+
+def _load(name, file):
+    spec = importlib.util.spec_from_file_location(name, HERE / file)
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m
+
+
+PRS = _load("relaykit_prs_for_valet", "prs.py")
+GH = PRS.GH
+Refused = PRS.Refused
+refused = PRS.refused
+now_iso = PRS.now_iso
+
+# ---------------- classification (paths, title, labels only) ----------------
+# Each entry: (glob, reason). Matched against the full path and, for patterns without '/', the basename.
+NEVER_PATHS = (
+    ("*purpose*", "purpose file"),
+    ("governance/*", "governance/"),
+    ("*decision*", "decision record"),
+    ("*challenges*.jsonl", "challenge ledger"),
+    (".aec/*", ".aec record (may change purposes)"),
+    ("*ruleset*", "ruleset"),
+    (".github/*", "workflow or CI config (.github/)"),
+    (".gitlab-ci.yml", "CI config"), (".circleci/*", "CI config"), ("Jenkinsfile", "CI config"),
+    (".pre-commit-config.yaml", "CI config"), ("*.github/workflows/*", "workflow"),
+    (".env", "secrets"), (".env.*", "secrets"), ("*.env", "secrets"), ("*secret*", "secrets"),
+    ("*credential*", "secrets"), ("*.pem", "secrets"), ("*.key", "secrets"),
+    ("deploy/*", "deploy config"), ("infra/*", "deploy config"), ("*.tf", "deploy config"),
+    ("*.tfvars", "deploy config"), ("Dockerfile", "deploy config"), ("docker-compose*", "deploy config"),
+    ("Procfile", "deploy config"), ("fly.toml", "deploy config"), ("vercel.json", "deploy config"),
+    ("netlify.toml", "deploy config"), ("serverless.yml", "deploy config"), ("cdk.json", "deploy config"),
+    ("LICENSE*", "license"), ("LICENCE*", "license"), ("COPYING*", "license"), ("NOTICE*", "license"),
+    ("CLA*", "license"),
+    ("AGENTS.md", "agent rules"), ("CLAUDE.md", "agent rules"), ("CHARTER.md", "agent rules"),
+    ("CONTRIBUTING.md", "agent rules"), (".claude/*", "agent rules"),
+)
+DOC_PATHS = ("*.md", "*.rst", "*.txt", "docs/*", "doc/*")
+TEST_PATHS = ("tests/*", "test/*", "*/tests/*", "*/test/*", "test_*.py", "*_test.py", "*_test.go",
+              "*.test.js", "*.test.ts", "*.spec.js", "*.spec.ts", "*.cjs.test")
+KINDS = {"fix": "fix", "bugfix": "fix", "bug": "fix", "hotfix": "fix", "test": "test", "tests": "test",
+         "docs": "docs", "doc": "docs", "documentation": "docs", "refactor": "refactor"}
+TITLE_KIND = re.compile(r"^\s*([A-Za-z]+)(?:\([^)]*\))?!?\s*:")
+MAX_FILES = 3000   # GitHub lists at most 3000 files of a pull request
+
+
+def match(path, pattern):
+    if fnmatch.fnmatchcase(path, pattern):
+        return True
+    if "/" not in pattern.rstrip("*") and fnmatch.fnmatchcase(path.rsplit("/", 1)[-1], pattern):
+        return True
+    # a directory pattern ("governance/*") also matches that directory anywhere below the root? No:
+    # top-level only, except the explicit "*/" forms. Nested repos are rare and a nested governance/
+    # still matches "*decision*" or "*purpose*" for its ledgers.
+    return False
+
+
+def declared_kind(title, labels):
+    m = TITLE_KIND.match(title or "")
+    if m and m.group(1).lower() in KINDS:
+        return KINDS[m.group(1).lower()], f"title prefix '{m.group(1)}:'"
+    for lb in labels:
+        if lb.lower() in KINDS:
+            return KINDS[lb.lower()], f"label '{lb}'"
+    return None, None
+
+
+def classify(title, labels, files, files_complete=True, extra_never=()):
+    """{"routine": bool, "kind": str|None, "reasons": [...]} from paths, title and labels alone."""
+    reasons = []
+    if (title or "").strip().lower().startswith("decision:"):
+        reasons.append("title starts with 'Decision:'")
+    for path in files:
+        for pattern, why in tuple(NEVER_PATHS) + tuple((p, "config never_paths") for p in extra_never):
+            if match(path, pattern):
+                reasons.append(f"{why}: {path}")
+                break
+    if not files_complete:
+        reasons.append("changed files could not be read in full")
+    if not files:
+        reasons.append("no changed files listed")
+    if reasons:
+        return {"routine": False, "kind": None, "reasons": reasons[:12] + ([f"... {len(reasons) - 12} more"] if len(reasons) > 12 else [])}
+    docs = all(any(match(p, g) for g in DOC_PATHS) for p in files)
+    tests = all(any(match(p, g) for g in DOC_PATHS + TEST_PATHS) for p in files)
+    if docs:
+        return {"routine": True, "kind": "docs", "reasons": ["every changed path is documentation"]}
+    if tests:
+        return {"routine": True, "kind": "test", "reasons": ["every changed path is tests or documentation"]}
+    kind, how = declared_kind(title, labels)
+    if kind:
+        return {"routine": True, "kind": kind, "reasons": [f"declared {kind} by {how}"]}
+    return {"routine": False, "kind": None,
+            "reasons": ["code change with no declared kind (fix:, test:, docs:, refactor: title prefix or label)"]}
+
+
+# ---------------- readiness ----------------
+COPILOT = ("copilot-pull-request-reviewer[bot]", "copilot", "copilot[bot]")
+CODEX = ("chatgpt-codex-connector[bot]",)
+CODEX_STATE = re.compile(r"<!--\s*codex-review-state:v1\s*(\{.*?\})\s*-->", re.S)
+APPROVE_WORDS = ("APPROVED", "APPROVE", "LGTM")
+
+
+def actor_parts(actor):
+    """'claude:relay-kit#wake-1' -> ('claude:relay-kit', 'wake-1'); no session -> (lane, None)."""
+    lane, _, session = (actor or "").strip().partition("#")
+    return lane.lower(), (session or None)
+
+
+def same_builder(reviewer, builder):
+    """A reviewer is the builder when the actor ids match, or the lanes match and either lacks a session
+    (when unsure, the same)."""
+    if not reviewer or not builder:
+        return False
+    rl, rs = actor_parts(reviewer)
+    bl, bs = actor_parts(builder)
+    if rl != bl:
+        return False
+    return rs is None or bs is None or rs == bs
+
+
+def codex_states(comments):
+    """Codex review-state blocks in issue comments: [{commit_sha, has_unresolved_findings, status, at}]."""
+    out = []
+    for c in comments:
+        if (c.get("user") or {}).get("login") not in CODEX:
+            continue
+        for m in CODEX_STATE.finditer(c.get("body") or ""):
+            try:
+                st = (json.loads(m.group(1)) or {}).get("code_review") or {}
+            except ValueError:
+                continue
+            if isinstance(st, dict):
+                out.append(dict(st, at=c.get("created_at") or c.get("updated_at")))
+    return out
+
+
+def readiness(pr, facts, cfg):
+    """(ready: bool, missing: [str], notes: [str]). `facts` holds what was read for this PR:
+    ci {state, failing}, mergeable (bool|None), files, changed_lines, labels, reviews (raw GitHub reviews),
+    issue_comments (raw), threads (review_threads with first author), requested (logins), head_sha,
+    head_at (commit date), builder (actor id or None)."""
+    missing, notes = [], []
+    head = facts["head_sha"]
+    ci = facts["ci"]
+    if ci.get("state") != "success":
+        missing.append("CI not green" + (f" ({', '.join(ci.get('failing') or [])})" if ci.get("failing") else f" ({ci.get('state')})"))
+    if facts.get("mergeable") is not True:
+        missing.append("not mergeable" + (" (GitHub still computing)" if facts.get("mergeable") is None else " (conflicts with base)"))
+    for c in facts.get("collisions") or []:
+        missing.append(c)
+    # independent approval
+    builder = facts.get("builder")
+    owner_logins = {x.lower() for x in cfg.get("owner_logins") or []}
+    author_login = (facts.get("author") or "").lower()
+    approvals = []
+    for r in facts["reviews"]:
+        login = ((r.get("user") or {}).get("login") or "")
+        if r.get("state") == "APPROVED" and r.get("commit_id") == head and login.lower() != author_login:
+            approvals.append(f"GitHub approval by {login}")
+    codex = [s for s in codex_states(facts["issue_comments"]) if s.get("commit_sha") == head]
+    codex_clean = any(s.get("status") == "completed" and s.get("has_unresolved_findings") is False for s in codex)
+    if codex_clean:
+        approvals.append("Codex review of the head commit, no unresolved findings")
+    head_at = facts.get("head_at") or ""
+    for item in list(facts["reviews"]) + list(facts["issue_comments"]):
+        login = ((item.get("user") or {}).get("login") or "")
+        if login in CODEX or login.lower() in COPILOT:
+            continue
+        at = item.get("submitted_at") or item.get("created_at") or ""
+        body = item.get("body") or ""
+        verdict = PRS.stated_verdict(body)
+        if verdict not in APPROVE_WORDS or not head_at or at < head_at:
+            continue
+        signer = next((m.group(1) for ln in body.split("\n") if (m := PRS.SIGNED.match(ln))), None)
+        if not signer and (m := PRS.ACTOR.search(body)):
+            signer = m.group(1)
+        if signer:
+            if builder and not same_builder(signer, builder):
+                approvals.append(f"stated {verdict} by {signer}")
+            elif not builder:
+                notes.append(f"{signer}'s {verdict} not counted: the PR body names no Author:, so the builder is unknown")
+        elif login.lower() in owner_logins:
+            approvals.append(f"stated {verdict} by the owner ({login})")
+    if not approvals:
+        missing.append("no approval of the head commit from a reviewer that did not build it")
+    else:
+        notes.append("approved: " + "; ".join(sorted(set(approvals))))
+    # Copilot threshold and findings
+    lines = facts.get("changed_lines") or 0
+    paths = facts.get("files") or []
+    why = []
+    if lines > int(cfg.get("copilot_min_lines", 50)):
+        why.append(f"{lines} changed lines")
+    under = sorted({p for p in paths for d in cfg.get("copilot_paths") or [] if p.startswith(d)})
+    if under:
+        why.append(f"changes under {', '.join(sorted({d for d in cfg.get('copilot_paths') or [] for p in under if p.startswith(d)}))}")
+    if any("security" in lb.lower() for lb in facts.get("labels") or []):
+        why.append("security label")
+    copilot_reviews = [r for r in facts["reviews"] if ((r.get("user") or {}).get("login") or "").lower() in COPILOT]
+    copilot_pending = any(x.lower() in COPILOT for x in facts.get("requested") or [])
+    copilot_threads = [t for t in facts["threads"] if (t.get("first_author") or "").lower() in COPILOT]
+    if why:
+        notes.append("Copilot required: " + ", ".join(why))
+        if not copilot_reviews:
+            missing.append("Copilot review " + ("requested, not yet posted" if copilot_pending else "not requested") + f" ({', '.join(why)})")
+        elif copilot_pending:
+            missing.append("Copilot review re-requested, not yet posted")
+    open_copilot = [t for t in copilot_threads if not t.get("resolved")]
+    if open_copilot:
+        missing.append(f"{len(open_copilot)} Copilot finding(s) unresolved")
+    if copilot_threads or any((r.get("body") or "").strip() and "changes recommended" in (r.get("body") or "").lower() for r in copilot_reviews):
+        if not codex_clean:
+            missing.append("Copilot fixes not re-reviewed by Codex on the head commit with no unresolved finding")
+    open_other = [t for t in facts["threads"] if not t.get("resolved") and t not in open_copilot]
+    if open_other:
+        who = sorted({t.get("first_author") or "?" for t in open_other})
+        missing.append(f"{len(open_other)} unresolved review thread(s) ({', '.join(who)})")
+    if any(s.get("has_unresolved_findings") for s in codex) and not codex_clean:
+        missing.append("Codex reports unresolved findings on the head commit")
+    return (not missing), missing, notes
+
+
+# ---------------- reading GitHub ----------------
+def read_facts(client, repo, pr, cfg, sleep=None):
+    sleep = sleep or time.sleep
+    get, pages = client.get, client.pages
+    n, head = pr["number"], (pr.get("head") or {}).get("sha")
+    full = get(f"repos/{repo}/pulls/{n}") or {}
+    for attempt in range(1, 4):   # GitHub computes mergeable lazily: the first read often says null
+        if full.get("mergeable") is not None:
+            break
+        sleep(2 * attempt)
+        full = get(f"repos/{repo}/pulls/{n}?valet_retry={attempt}") or full
+    files, more = pages(f"repos/{repo}/pulls/{n}/files", limit=MAX_FILES)
+    names = [f.get("filename") for f in files if isinstance(f, dict) and f.get("filename")]
+    # a rename moves both paths: the old one counts too
+    names += [f.get("previous_filename") for f in files if isinstance(f, dict) and f.get("previous_filename")]
+    reviews, _ = pages(f"repos/{repo}/pulls/{n}/reviews", limit=1000)
+    comments, _ = pages(f"repos/{repo}/issues/{n}/comments", limit=1000)
+    inline, _ = pages(f"repos/{repo}/pulls/{n}/comments", limit=1000)
+    by_id = {c.get("id"): ((c.get("user") or {}).get("login") or "") for c in inline if isinstance(c, dict)}
+    threads = []
+    for t in get(f"repos/{repo}/pulls/{n}/ccr/review_threads") or []:
+        if isinstance(t, dict):
+            ids = t.get("comment_ids") or []
+            threads.append(dict(t, first_author=by_id.get(ids[0]) if ids else None))
+    commit = get(f"repos/{repo}/commits/{head}") or {}
+    head_at = (((commit.get("commit") or {}).get("committer") or {}).get("date")) or ""
+    body = PRS.parse_body(pr.get("body"))
+    builder = None
+    if body.get("author") and (m := PRS.ACTOR.search(body["author"])):
+        builder = m.group(1)
+    return {"head_sha": head, "head_at": head_at, "ci": PRS.ci_state(get, repo, head),
+            "mergeable": full.get("mergeable"), "files": sorted(set(names)),
+            "files_complete": not more and len(names) < MAX_FILES,
+            "changed_lines": int(full.get("additions") or 0) + int(full.get("deletions") or 0),
+            "labels": [lb.get("name") for lb in pr.get("labels") or [] if isinstance(lb, dict) and lb.get("name")],
+            "reviews": [r for r in reviews if isinstance(r, dict)],
+            "issue_comments": [c for c in comments if isinstance(c, dict)], "threads": threads,
+            "requested": [u.get("login") for u in pr.get("requested_reviewers") or [] if isinstance(u, dict)],
+            "author": (pr.get("user") or {}).get("login"), "builder": builder,
+            "auto_merge": bool(full.get("auto_merge"))}
+
+
+def collisions(clone, base_ref, ready):
+    """Merge-simulate ready PRs of one repository against each other with tools/merge_preflight.py.
+    `ready` is [(number, head_sha)] oldest first; a PR that conflicts with an older ready one waits for it.
+    Returns {number: [reason]}. The clone must already hold the heads (fetched by the caller)."""
+    pf = _load("relaykit_preflight_for_valet", "merge_preflight.py")
+    out = {}
+    for i, (n, sha) in enumerate(ready):
+        for m, other in ready[:i]:
+            state, _ = pf.merge_sim(pathlib.Path(clone), other, sha)
+            if state == "conflict":
+                out.setdefault(n, []).append(f"conflicts with ready #{m}; waits for it to land")
+            elif state == "error":
+                out.setdefault(n, []).append(f"merge simulation with #{m} failed")
+    return out
+
+
+def fetch_heads(clone, prs):
+    """git fetch pull/<n>/head for each PR into refs/valet/<n>. Returns the numbers fetched."""
+    got = []
+    for n in prs:
+        p = subprocess.run(["git", "-C", str(clone), "fetch", "-q", "origin", f"+pull/{n}/head:refs/valet/{n}"],
+                           capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
+        if p.returncode == 0:
+            got.append(n)
+    return got
+
+
+# ---------------- writing GitHub (live mode only) ----------------
+def gh_writer(method, path, fields):
+    """One REST write through the gh CLI. Raises Refused on failure."""
+    cmd = ["gh", "api", "-X", method, path]
+    for k, v in fields:
+        cmd += ["-f", f"{k}={v}"]
+    p = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=90)
+    if p.returncode:
+        raise Refused(f"{method} {path}: {(p.stderr or p.stdout).strip()[:200]}")
+    return p.stdout
+
+
+FOOTER = "\n\n---\n_Generated by [Claude Code](https://claude.ai/code)_"
+
+
+def act(write, repo, n, verdict, facts, cfg, prev):
+    """Perform one PR's action in live mode. Returns (action, error)."""
+    try:
+        if verdict["action"] == "enable-auto-merge":
+            if not facts.get("auto_merge"):
+                write("PUT", f"repos/{repo}/pulls/{n}/ccr/auto_merge", [("merge_method", cfg.get("merge_method", "squash"))])
+            return "auto-merge-enabled", None
+        owner = cfg.get("owner_logins", ["eraevous"])[0]
+        did = []
+        if (facts.get("author") or "").lower() not in {x.lower() for x in cfg.get("owner_logins") or []} \
+                and owner not in (facts.get("requested") or []):
+            write("POST", f"repos/{repo}/pulls/{n}/requested_reviewers", [("reviewers[]", owner)])
+            did.append("review-requested")
+        line = verdict["summary"]
+        if not prev or prev.get("summary") != line:
+            write("POST", f"repos/{repo}/issues/{n}/comments", [("body", f"Valet (DEC-20261201-3598): {line}{FOOTER}")])
+            did.append("commented")
+        return "+".join(did) or "none", None
+    except Exception as x:
+        if not refused(x):
+            raise
+        return "failed", str(x)[:300]
+
+
+# ---------------- config, ledger, run ----------------
+DEFAULTS = {"mode": "dry-run", "frozen": False, "repos": None, "owner_logins": ["eraevous"],
+            "copilot_min_lines": 50, "copilot_paths": ["src/", "tools/"], "never_paths": [],
+            "merge_method": "squash"}
+
+
+def load_config(root):
+    path = pathlib.Path(root) / CONFIG
+    cfg = dict(DEFAULTS)
+    if not path.exists():
+        return cfg, "no config: dry-run"
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as x:
+        return cfg, f"config unreadable ({str(x)[:80]}): dry-run"
+    if not isinstance(raw, dict):
+        return cfg, "config isn't an object: dry-run"
+    cfg.update({k: v for k, v in raw.items() if k in DEFAULTS})
+    if cfg["mode"] not in ("dry-run", "live"):
+        return dict(DEFAULTS, frozen=bool(raw.get("frozen"))), f"unknown mode {cfg['mode']!r}: dry-run"
+    cfg["frozen"] = cfg["frozen"] is True or cfg["frozen"] == "true"
+    return cfg, None
+
+
+def last_by_pr(path):
+    out = {}
+    if path.exists():
+        for ln in path.read_text(encoding="utf-8").splitlines():
+            try:
+                x = json.loads(ln)
+            except ValueError:
+                continue
+            if isinstance(x, dict) and x.get("kind") in ("pr", "merged"):
+                out[(x.get("repo"), x.get("number"))] = x
+    return out
+
+
+def append(path, lines):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "a+b") as f:
+        f.seek(0, os.SEEK_END)
+        if f.tell():
+            f.seek(-1, os.SEEK_END)
+            if f.read(1) != b"\n":
+                f.write(b"\n")
+    with open(path, "a", encoding="utf-8", newline="\n") as f:
+        for x in lines:
+            f.write(json.dumps(x, ensure_ascii=False, sort_keys=True) + "\n")
+
+
+def run(root, client, repos=None, write=None, clones=None, ts=None, mode=None):
+    """One pass. Returns (run_line, pr_rows) where pr_rows has one verdict per open PR read."""
+    root = pathlib.Path(root)
+    if not (root / "governance").is_dir():
+        raise Refused(f"{root} has no governance/ folder; is it a records store?")
+    ledger = root / LEDGER
+    if ledger.is_symlink() or (root / "governance").is_symlink():
+        raise Refused("governance/ or the Valet ledger is a symlink; refusing to append through it")
+    cfg, cfg_note = load_config(root)
+    if mode:   # --mode on the command line can only make a run safer
+        cfg["mode"] = "dry-run" if mode == "dry-run" else cfg["mode"]
+    ts = ts or now_iso()
+    live = cfg["mode"] == "live" and not cfg["frozen"]
+    run_line = {"schema": SCHEMA, "kind": "run", "ts": ts, "mode": cfg["mode"], "frozen": cfg["frozen"],
+                "config_note": cfg_note, "repos": [], "failed": {}, "counts": {}}
+    if cfg["frozen"]:
+        run_line["note"] = "frozen (governance/valet.json): nothing read, nothing written to GitHub"
+        append(ledger, [run_line])
+        return run_line, []
+    repos = PRS.repos_of(root, repos or cfg.get("repos"))
+    run_line["repos"] = repos
+    last = last_by_pr(ledger)
+    rows, lines = [], []
+    for repo in repos:
+        try:
+            prs, _ = client.pages(f"repos/{repo}/pulls?state=open&sort=created&direction=asc", limit=100)
+            # PRs Valet armed earlier and no longer open: record the merge (or that it closed unmerged)
+            open_numbers = {p.get("number") for p in prs if isinstance(p, dict)}
+            for (r_, n_), prev in sorted(last.items(), key=lambda kv: str(kv[0][1])):
+                if r_ != repo or n_ in open_numbers or prev.get("kind") != "pr" or prev.get("action") != "auto-merge-enabled":
+                    continue
+                one = client.get(f"repos/{repo}/pulls/{n_}") or {}
+                if one.get("merged_at"):
+                    lines.append({"schema": SCHEMA, "kind": "merged", "ts": ts, "repo": repo, "number": n_,
+                                  "title": one.get("title"), "url": one.get("html_url"), "merged_at": one.get("merged_at"),
+                                  "merge_sha": one.get("merge_commit_sha"), "why": prev.get("summary"),
+                                  "class": prev.get("class"), "approvals": prev.get("notes")})
+                elif one.get("state") == "closed":
+                    lines.append({"schema": SCHEMA, "kind": "merged", "ts": ts, "repo": repo, "number": n_,
+                                  "title": one.get("title"), "url": one.get("html_url"), "merged_at": None,
+                                  "why": "closed without merging after Valet armed auto-merge"})
+            found = []
+            for pr in prs:
+                if not isinstance(pr, dict) or pr.get("draft"):
+                    continue
+                facts = read_facts(client, repo, pr, cfg)
+                cls = classify(pr.get("title"), facts["labels"], facts["files"], facts["files_complete"],
+                               cfg.get("never_paths") or [])
+                found.append((pr, facts, cls))
+            ready_routine = []
+            for pr, facts, cls in found:
+                ok, _, _ = readiness(pr, facts, cfg)
+                if ok and cls["routine"]:
+                    ready_routine.append((pr["number"], facts["head_sha"]))
+            clash = {}
+            if clones and repo in clones and len(ready_routine) > 1:
+                fetch_heads(clones[repo], [n for n, _ in ready_routine])
+                clash = collisions(clones[repo], None, [(n, f"refs/valet/{n}") for n, _ in ready_routine])
+            for pr, facts, cls in found:
+                n = pr["number"]
+                facts["collisions"] = clash.get(n, [])
+                ready, missing, notes = readiness(pr, facts, cfg)
+                if cls["routine"] and ready:
+                    action, summary = "enable-auto-merge", f"routine ({cls['kind']}) and ready: auto-merge"
+                elif not cls["routine"]:
+                    action = "request-review"
+                    summary = "not routine (" + "; ".join(cls["reasons"][:3]) + ")" + \
+                              (f"; also missing: {'; '.join(missing[:3])}" if missing else "") + ": needs Zach"
+                else:
+                    action = "request-review"
+                    summary = f"routine ({cls['kind']}) but missing: " + "; ".join(missing[:4])
+                verdict = {"action": action, "summary": summary}
+                prev = last.get((repo, n))
+                done, error = (None, None)
+                if live:
+                    done, error = act(write or gh_writer, repo, n, verdict, facts, cfg, prev)
+                row = {"schema": SCHEMA, "kind": "pr", "ts": ts, "repo": repo, "number": n,
+                       "title": pr.get("title"), "url": pr.get("html_url"), "head_sha": facts["head_sha"],
+                       "class": {"routine": cls["routine"], "kind": cls["kind"], "reasons": cls["reasons"]},
+                       "ready": ready, "missing": missing, "notes": notes, "summary": summary,
+                       "mode": cfg["mode"], "action": done if live else "would-" + action}
+                if error:
+                    row["error"] = error
+                rows.append(row)
+                keep = ("head_sha", "summary", "action", "mode")
+                if not prev or prev.get("kind") != "pr" or any(prev.get(k) != row.get(k) for k in keep):
+                    lines.append(row)
+            run_line["repos"] = repos
+        except Exception as x:
+            if not refused(x):
+                raise
+            run_line["failed"][repo] = str(x)[:300]
+    c = run_line["counts"]
+    for r in rows:
+        c[r["action"]] = c.get(r["action"], 0) + 1
+    c["prs"] = len(rows)
+    stats = dict(getattr(client, "stats", {}) or {})
+    run_line["client"] = {k: stats.get(k) for k in ("requests", "rate_limit_remaining", "first_at", "last_at") if k in stats}
+    append(ledger, lines + [run_line])
+    return run_line, rows
+
+
+def report(run_line, rows, private=()):
+    """Markdown report of one run. Repositories in `private` are counted, not listed by title."""
+    out = [f"# Valet {run_line['mode']} report, {run_line['ts']}", "",
+           f"Mode: **{run_line['mode']}**{' (frozen)' if run_line['frozen'] else ''}. "
+           f"Repositories read: {len(run_line['repos']) - len(run_line['failed'])} of {len(run_line['repos'])}. "
+           f"Open, non-draft PRs: {len(rows)}.", ""]
+    if run_line.get("config_note"):
+        out += [f"Config: {run_line['config_note']}", ""]
+    if run_line["failed"]:
+        out += ["## Not read", ""] + [f"- {r}: {e}" for r, e in sorted(run_line["failed"].items()) if r not in private]
+        n_private = sum(r in private for r in run_line["failed"])
+        out += ([f"- {n_private} private repositor{'y' if n_private == 1 else 'ies'}"] if n_private else []) + [""]
+    out += ["## Would auto-merge" if run_line["mode"] != "live" else "## Auto-merge enabled", ""]
+    merge = [r for r in rows if r["action"] in ("would-enable-auto-merge", "auto-merge-enabled")]
+    hidden = 0
+    for r in merge:
+        if r["repo"] in private:
+            hidden += 1
+            continue
+        out.append(f"- {r['repo']}#{r['number']} {r['title']}: {r['summary']}. {'; '.join(r['notes'])}")
+    if not merge:
+        out.append("- none")
+    out += ["", "## Would ask Zach to review" if run_line["mode"] != "live" else "## Asked Zach to review", ""]
+    for r in rows:
+        if r in merge:
+            continue
+        if r["repo"] in private:
+            hidden += 1
+            continue
+        out.append(f"- {r['repo']}#{r['number']} {r['title']}: {r['summary']}")
+    if hidden:
+        out += ["", f"{hidden} PR(s) in private repositories are counted above but not listed here."]
+    by_repo = {}
+    for r in rows:   # private repositories are summed into one row, unnamed
+        k = by_repo.setdefault("private repositories" if r["repo"] in private else r["repo"], [0, 0, 0])
+        k[0] += 1
+        k[1] += r["class"]["routine"]
+        k[2] += r["action"] in ("would-enable-auto-merge", "auto-merge-enabled")
+    out += ["", "| Repository | Open PRs | Routine | Would merge |", "|---|---|---|---|"]
+    out += [f"| {repo} | {a} | {b} | {c} |" for repo, (a, b, c) in sorted(by_repo.items())]
+    return "\n".join(out) + "\n"
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    p.add_argument("--root", required=True, type=pathlib.Path, help="the records store (governance/ holds the config and ledger)")
+    p.add_argument("--repo", action="append", default=[], help="OWNER/NAME; default: valet.json repos, else handoffs/.ledger.json")
+    p.add_argument("--dry-run", action="store_true", help="force dry-run whatever the config says")
+    p.add_argument("--report", type=pathlib.Path, help="write a Markdown report of this run here")
+    p.add_argument("--private", action="append", default=[], help="OWNER/NAME whose PR titles the report counts but doesn't list")
+    p.add_argument("--clone", action="append", default=[], metavar="OWNER/NAME=PATH",
+                   help="a local clone, to merge-simulate ready PRs against each other (tools/merge_preflight.py)")
+    p.add_argument("--via", choices=("gh", "token"), default="gh")
+    p.add_argument("--token-env", default="GITHUB_TOKEN")
+    a = p.parse_args(argv)
+    clones = {}
+    for item in a.clone:
+        repo, sep, path = item.partition("=")
+        if not sep:
+            print("valet: --clone must be OWNER/NAME=PATH", file=sys.stderr)
+            return 1
+        clones[repo] = path
+    if a.via == "token":
+        token = os.environ.get(a.token_env) or os.environ.get("GH_TOKEN")
+        if not token:
+            print(f"valet: no token in ${a.token_env}", file=sys.stderr)
+            return 1
+        client = GH.Client(GH.token_transport(token))
+    else:
+        client = GH.Client(GH.gh_transport())
+    try:
+        run_line, rows = run(a.root, client, a.repo or None, clones=clones, mode="dry-run" if a.dry_run else None)
+    except Exception as x:
+        if not refused(x):
+            raise
+        print(f"valet: {x}", file=sys.stderr)
+        return 1
+    text = report(run_line, rows, set(a.private))
+    if a.report:
+        a.report.parent.mkdir(parents=True, exist_ok=True)
+        a.report.write_text(text, encoding="utf-8")
+    print(text)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
