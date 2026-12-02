@@ -38,11 +38,14 @@ Fixed rules in code decide everything. No model judges a PR. When a rule can't t
 **Ready or not.** A PR is ready when all of these hold:
 
 - CI is green on the head commit, and GitHub reports the PR mergeable.
-- It is approved by a reviewer that did not build it. Any one of these counts:
-  - a GitHub `APPROVED` review on the head commit, from another login;
-  - Codex's review state for the head commit (the `codex-review-state:v1` block Codex posts), completed with no unresolved finding;
-  - a review (not dismissed) or comment stating APPROVED or LGTM, posted after the head commit and naming its full SHA (a commit date can be backdated, and a short prefix can be matched by a mined commit) and signed with an actor id other than the builder's (the `Author:` line in the PR body). Two ids count as the same builder when they share a lane and either one has no session. If the body names no `Author:`, Valet doesn't count an agent's approval;
-  - the owner's own unsigned approval.
+- Two reviewers that did not build it have each reviewed the **exact head commit** clean (Zach, sheet 2026-12-02 reading 5: "Codex plus one more", the second "Kate (cross-family)"; HO-RK-20261202-9KCF). Both are needed:
+  1. **Codex:** its review state for the head commit (the `codex-review-state:v1` block Codex posts), completed with no unresolved finding.
+  2. **API Kate** (cross-family, OpenAI): an issue comment on the PR carrying `<!-- kate-review-state:v1 {"commit_sha": "<full head SHA>", "verdict": "clean", "reply": "<where her full reply lives>"} -->`.
+     - The SHA must equal the head in full (40 or 64 hex characters). A prefix, another commit or a missing SHA doesn't count. Her newest state for the head decides.
+     - The comment counts only when it is posted by a login in `kate_logins`. Owner and trusted logins are removed from that list, because they are the seat Claude sessions post from (DEC-217): a Claude session's review, or its relay of Kate's words, never counts as the second reviewer.
+     - `kate_logins` is empty by default, so until an identity that only Kate's route can post from exists, **no PR is ready**. The rule fails closed; it doesn't fall back to another approval.
+  - Other approvals are still read and listed in the notes, but no longer make a PR ready on their own: a GitHub `APPROVED` review on the head commit from another login; a review (not dismissed) or comment stating APPROVED or LGTM, posted after the head commit, naming its full SHA and signed with an actor id other than the builder's (the `Author:` line in the PR body; two ids count as the same builder when they share a lane and either one has no session); the owner's own unsigned approval.
+  - **Why Kate's record is bound this way, and what is still open:** see "Recording a Kate review" below.
 - Above the Copilot threshold, Copilot has reviewed it and every thread Copilot opened is resolved. The threshold is any of:
   - more than `copilot_min_lines` changed lines (default 50);
   - a path under one of `copilot_paths` (default `src/`, `tools/`);
@@ -81,10 +84,26 @@ Fixed rules in code decide everything. No model judges a PR. When a rule can't t
 | `copilot_min_lines`, `copilot_paths` | `50`, `["src/", "tools/"]` | The Copilot threshold. |
 | `never_paths` | `[]` | Extra never-routine globs. Use a list for all repositories, or `{"*": [...], "owner/name": [...]}` to set them per repository. For example, `kairos/wake/*` in the records repository, or `tests/run_tests.py` in relay-kit, whose test runner carries its guards. |
 | `merge_method` | `squash` | The merge method auto-merge uses. |
+| `kate_logins` | `[]` | The GitHub logins whose `kate-review-state:v1` blocks count as API Kate's review. Owner and trusted logins are ignored here. Empty means no PR is ready (fails closed). |
 | `copilot_on_head` | `false` | With `true`, the Copilot review must be of the head commit itself. The default follows DEC-221: a Copilot review of an earlier commit counts when Codex is clean on the head. |
 | `direct_merge` | `false` | GitHub won't arm auto-merge on a PR that can already merge (`mergeable_state` clean). With `true`, Valet merges such a routine, ready PR itself, pinned to the evaluated head (`sha`). With `false`, the PR goes to Zach with a line saying so. |
 
 The DEC-20261201-3598 handoff forbids turning `live` on in any repository before the Valet PR merges.
+
+## Recording a Kate review
+
+What Valet checks is the comment above: a `kate-review-state:v1` block, from a `kate_logins` login, naming the full head SHA, verdict `clean`. What has to be true for that to mean "Kate reviewed this commit":
+
+1. **Kate sees the commit's own diff, fetched by her route, not supplied by a builder.** The route reads `GET repos/<repo>/pulls/<n>` for the head SHA and `GET repos/<repo>/compare/<base>...<head>` for the diff, sends that to the model, and writes the same SHA into the block. A diff pasted into a handoff by the builder doesn't bind: Kate can't tell it matches the head.
+2. **Only Kate's route can post from the `kate_logins` identity.** If a Claude session can post as that login, the block proves nothing.
+
+**Today neither holds**, so `kate_logins` stays empty:
+- The existing route (`kairos/kate/kate_api.py` and the `kate` workflow in the records repository) answers asks a lane writes into a handoff. The diff it sees is whatever the asker pasted, and its replies land on a branch that lanes, posting as the owner's account, can also write.
+- Its token is the records repository's own read-only `GITHUB_TOKEN`. That token can't read the other repositories' diffs or comment on their PRs.
+
+Closing the gap needs a setting change that is Zach's call: an identity for Kate's route (a GitHub App or bot account) that can read PR diffs and comment on the stewarded repositories, held only by that workflow, with the OpenAI key. The handoff output for HO-RK-20261202-9KCF sets out the options.
+
+**Cost:** one API Kate call per PR head that is otherwise ready, counted under the existing Kate budget. Each call is at most 3,200 output tokens plus the diff as input (the Kate route's send limit applies, so a large diff is refused rather than cut). A new push needs a new call, because the review binds to the head.
 
 ## Ledger: `governance/valet-ledger.jsonl` (relay-kit/valet@1)
 

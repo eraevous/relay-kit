@@ -17,10 +17,15 @@ For each open, non-draft pull request in the repositories listed in handoffs/.le
      more files than GitHub lists (3000).
 2. **Ready or not** (`readiness`):
    - CI green on the head commit; GitHub reports it mergeable;
-   - approved by a reviewer that did not build it: a GitHub APPROVED review on the head commit by
-     another login, a Codex review state for the head commit that completed with no unresolved finding,
-     or a review or comment stating APPROVED / LGTM after the head commit, signed with an actor id other
-     than the builder's (the PR body's Author: line);
+   - reviewed clean by two reviewers that did not build it, both on the exact head commit (Zach, sheet
+     2026-12-02 reading 5: "Codex plus one more", the second "Kate (cross-family)"):
+     1. Codex: its review state for the head commit completed with no unresolved finding;
+     2. API Kate: a `kate-review-state:v1` block naming the full head SHA with verdict "clean", posted by a
+        login in `kate_logins` that is not an owner or trusted login (those are the shared seat Claude
+        sessions post from, so a Claude session's review or relay of one never counts). With no such login
+        configured, no PR is ready: the rule fails closed.
+     Other approvals (GitHub APPROVED, a signed APPROVED / LGTM naming the head) are listed in the notes but
+     no longer make a PR ready on their own;
    - above the Copilot threshold (more than `copilot_min_lines` changed lines, a path under one of
      `copilot_paths` (src/, tools/), or a label containing "security"): a Copilot review exists, it is not
      still pending, and every thread it opened is resolved;
@@ -168,6 +173,7 @@ def classify(title, labels, files, files_complete=True, extra_never=(), contract
 COPILOT = ("copilot-pull-request-reviewer", "copilot")       # compared through bot()
 CODEX = ("chatgpt-codex-connector",)
 CODEX_STATE = re.compile(r"<!--\s*codex-review-state:v1\s*(\{.*?\})\s*-->", re.S)
+KATE_STATE = re.compile(r"<!--\s*kate-review-state:v1\s*(\{.*?\})\s*-->", re.S)
 APPROVE_WORDS = ("APPROVED", "APPROVE", "LGTM")
 
 
@@ -230,6 +236,31 @@ def codex_states(comments):
         for m in CODEX_STATE.finditer(c.get("body") or ""):
             try:
                 st = (json.loads(m.group(1)) or {}).get("code_review") or {}
+            except ValueError:
+                continue
+            if isinstance(st, dict):
+                out.append(dict(st, at=c.get("created_at") or c.get("updated_at")))
+    return out
+
+
+def kate_logins(cfg):
+    """The logins whose kate-review-state blocks count: `kate_logins` minus owner and trusted logins. Those are
+    the seat Claude sessions post from (DEC-217), so a block from them could be a Claude session's relay."""
+    seat = {x.lower() for x in (cfg.get("owner_logins") or []) + (cfg.get("trusted_logins") or [])}
+    listed = cfg.get("kate_logins")
+    listed = listed if isinstance(listed, list) else []   # a bare string is a mistake, not a list of letters
+    return {bot(x) for x in listed if isinstance(x, str) and x.strip()} - {bot(x) for x in seat}
+
+
+def kate_states(comments, cfg):
+    """API Kate's review-state blocks in issue comments from a Kate login: [{commit_sha, verdict, at, ...}]."""
+    logins, out = kate_logins(cfg), []
+    for c in comments:
+        if bot((c.get("user") or {}).get("login")) not in logins:
+            continue
+        for m in KATE_STATE.finditer(c.get("body") or ""):
+            try:
+                st = json.loads(m.group(1))
             except ValueError:
                 continue
             if isinstance(st, dict):
@@ -310,12 +341,26 @@ def readiness(pr, facts, cfg):
     codex_latest = codex[-1] if codex else None   # the newest state for the head decides; an older one can't
     codex_clean = bool(codex_latest and codex_latest.get("status") == "completed"
                        and codex_latest.get("has_unresolved_findings") is False)
-    if codex_clean:
-        approvals.append("Codex review of the head commit, no unresolved findings")
-    if not approvals:
-        missing.append("no approval of the head commit from a reviewer that did not build it")
+    # both reviewers on the exact head (sheet 2026-12-02 reading 5): Codex, then API Kate (cross-family)
+    if not codex_clean:
+        missing.append("no clean Codex review of the head commit")
+    kate = sorted((k for k in kate_states(facts["issue_comments"], cfg)
+                   if isinstance(k.get("commit_sha"), str) and k["commit_sha"].lower() == (head or "").lower()
+                   and SHA_WORD.fullmatch(k["commit_sha"].lower())),
+                  key=lambda k: str(k.get("at") or ""))
+    kate_clean = bool(kate and kate[-1].get("verdict") == "clean")   # her newest state for the head decides
+    if kate_clean:
+        notes.append("API Kate review of the head commit: clean")
+    elif not kate_logins(cfg):
+        missing.append("no clean API Kate review of the head commit (no Kate reviewer login configured: kate_logins)")
+    elif kate:
+        missing.append(f"API Kate's review of the head commit is not clean ({kate[-1].get('verdict')!r})")
     else:
-        notes.append("approved: " + "; ".join(sorted(set(approvals))))
+        missing.append("no clean API Kate review of the head commit")
+    if approvals:
+        notes.append("other approvals (not sufficient alone): " + "; ".join(sorted(set(approvals))))
+    if codex_clean:
+        notes.append("Codex review of the head commit, no unresolved findings")
     # Copilot threshold and findings
     lines = facts.get("changed_lines") or 0
     paths = facts.get("files") or []
@@ -582,7 +627,7 @@ def act(write, repo, n, verdict, facts, cfg, prev, graphql=None):
 DEFAULTS = {"mode": "dry-run", "frozen": False, "repos": None, "owner_logins": ["eraevous"], "trusted_logins": [],
             "copilot_min_lines": 50, "copilot_paths": ["src/", "tools/"], "never_paths": [],
             "merge_method": "squash", "direct_merge": False,
-            "copilot_on_head": False}
+            "copilot_on_head": False, "kate_logins": []}
 
 
 def load_config(root):

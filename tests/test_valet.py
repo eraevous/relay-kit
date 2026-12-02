@@ -11,7 +11,8 @@ valet = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(valet)
 
 HEAD = "a" * 40
-CFG = dict(valet.DEFAULTS)
+KATE = "kate-review[bot]"
+CFG = dict(valet.DEFAULTS, kate_logins=[KATE])
 
 
 def codex_comment(sha=HEAD, unresolved=False, status="completed", login="chatgpt-codex-connector[bot]"):
@@ -21,10 +22,21 @@ def codex_comment(sha=HEAD, unresolved=False, status="completed", login="chatgpt
             "body": f"<!-- codex-pull-request-review-summary -->\n<!-- codex-review-state:v1 {json.dumps(state)} -->"}
 
 
+def kate_comment(sha=HEAD, verdict="clean", login=KATE, at="2026-12-01T12:30:00Z"):
+    state = {"commit_sha": sha, "verdict": verdict, "reply": "replies/x.md"}
+    return {"user": {"login": login}, "created_at": at,
+            "body": f"API Kate review\n<!-- kate-review-state:v1 {json.dumps(state)} -->"}
+
+
+def counted(f, cfg=CFG):
+    """Whether readiness counted an approval other than Codex and Kate (listed in the notes; no longer enough alone)."""
+    return any(n.startswith("other approvals") for n in valet.readiness({}, f, cfg)[2])
+
+
 def facts(**kw):
     f = {"head_sha": HEAD, "head_at": "2026-12-01T10:00:00Z", "ci": {"state": "success", "failing": []},
          "mergeable": True, "files": ["README.md"], "files_complete": True, "changed_lines": 10, "labels": [],
-         "reviews": [], "issue_comments": [codex_comment()], "threads": [], "requested": [],
+         "reviews": [], "issue_comments": [codex_comment(), kate_comment()], "threads": [], "requested": [],
          "author": "eraevous", "builder": "claude:relay-kit#wake-1", "auto_merge": False}
     f.update(kw)
     return f
@@ -101,20 +113,22 @@ class Readiness(unittest.TestCase):
         """valet: a stated APPROVED counts from another session, not from the builder or its lane without a session"""
         def say(signer, at="2026-12-01T11:00:00Z"):
             return {"user": {"login": "eraevous"}, "created_at": at, "body": f"Review: APPROVED (head {HEAD})\n\nReviewer: {signer}"}
-        ok, _, notes = valet.readiness({}, facts(issue_comments=[say("claude:research#s2")]), CFG)
-        self.assertTrue(ok, notes)
-        self.assertFalse(valet.readiness({}, facts(issue_comments=[say("claude:relay-kit#wake-1")]), CFG)[0])
-        self.assertFalse(valet.readiness({}, facts(issue_comments=[say("claude:relay-kit")]), CFG)[0])
-        self.assertTrue(valet.readiness({}, facts(issue_comments=[say("claude:relay-kit#wake-2")]), CFG)[0])
+        self.assertTrue(counted(facts(issue_comments=[say("claude:research#s2")])))
+        self.assertFalse(counted(facts(issue_comments=[say("claude:relay-kit#wake-1")])))
+        self.assertFalse(counted(facts(issue_comments=[say("claude:relay-kit")])))
+        self.assertTrue(counted(facts(issue_comments=[say("claude:relay-kit#wake-2")])))
         # before the head commit: stale
-        self.assertFalse(valet.readiness({}, facts(issue_comments=[say("claude:research#s2", "2026-12-01T09:00:00Z")]), CFG)[0])
+        self.assertFalse(counted(facts(issue_comments=[say("claude:research#s2", "2026-12-01T09:00:00Z")])))
         # builder unknown: an agent's approval isn't counted
-        self.assertFalse(valet.readiness({}, facts(builder=None, issue_comments=[say("claude:research#s2")]), CFG)[0])
+        self.assertFalse(counted(facts(builder=None, issue_comments=[say("claude:research#s2")])))
+        # and counted or not, it doesn't make the PR ready without Codex and Kate
+        self.assertFalse(valet.readiness({}, facts(issue_comments=[say("claude:research#s2")]), CFG)[0])
 
     def test_unsigned_owner_approval_counts(self):
         """valet: the owner's own unsigned LGTM after the head commit approves"""
         c = {"user": {"login": "eraevous"}, "created_at": "2026-12-01T11:00:00Z", "body": f"LGTM {HEAD}"}
-        self.assertTrue(valet.readiness({}, facts(issue_comments=[c]), CFG)[0])
+        self.assertTrue(counted(facts(issue_comments=[c])))
+        self.assertFalse(valet.readiness({}, facts(issue_comments=[c]), CFG)[0])
 
     def test_copilot_threshold(self):
         """valet: over 50 lines, under tools/ or a security label needs a Copilot review"""
@@ -187,7 +201,7 @@ class FakeClient:
         if path.endswith("/files"):
             return [{"filename": f} for f in self.files.get(n, [])], False
         if path.endswith(f"/issues/{n}/comments"):
-            return [codex_comment()], False
+            return [codex_comment(), kate_comment()], False
         return [], False
 
 
@@ -219,7 +233,7 @@ class RunModes(unittest.TestCase):
         (self.root / "governance").mkdir()
 
     def cfg(self, **kw):
-        (self.root / "governance" / "valet.json").write_text(json.dumps(dict({"repos": ["o/r"]}, **kw)))
+        (self.root / "governance" / "valet.json").write_text(json.dumps(dict({"repos": ["o/r"], "kate_logins": [KATE]}, **kw)))
 
     def ledger(self):
         return [json.loads(x) for x in (self.root / valet.LEDGER).read_text().splitlines()]
@@ -355,8 +369,9 @@ class CodexRoundOne(unittest.TestCase):
              "body": "LGTM\n\nReviewer: claude:research#s2", "commit_id": HEAD}
         ok, missing, _ = valet.readiness({}, facts(reviews=[r], issue_comments=[]), CFG)
         self.assertFalse(ok)
+        self.assertFalse(counted(facts(reviews=[r], issue_comments=[])))
         r["state"] = "COMMENTED"
-        self.assertTrue(valet.readiness({}, facts(reviews=[r], issue_comments=[]), CFG)[0])
+        self.assertTrue(counted(facts(reviews=[r], issue_comments=[])))
 
 
 class CodexRoundTwo(unittest.TestCase):
@@ -418,10 +433,10 @@ class CopilotRoundOne(unittest.TestCase):
         """valet: a reviewer's later CHANGES REQUESTED on the head cancels their earlier approval; other commits don't count"""
         ok_ = self.review("COMMENTED", "Review: APPROVED\n\nReviewer: claude:research#s2", "2026-12-01T11:00:00Z")
         no_ = self.review("COMMENTED", "Review: REQUEST CHANGES\n\nReviewer: claude:research#s2", "2026-12-01T12:00:00Z")
-        self.assertFalse(valet.readiness({}, facts(reviews=[ok_, no_], issue_comments=[]), CFG)[0])
-        self.assertTrue(valet.readiness({}, facts(reviews=[ok_], issue_comments=[]), CFG)[0])
+        self.assertFalse(counted(facts(reviews=[ok_, no_], issue_comments=[])))
+        self.assertTrue(counted(facts(reviews=[ok_], issue_comments=[])))
         old = self.review("COMMENTED", "Review: APPROVED\n\nReviewer: claude:research#s2", commit="b" * 40)
-        self.assertFalse(valet.readiness({}, facts(reviews=[old], issue_comments=[]), CFG)[0])
+        self.assertFalse(counted(facts(reviews=[old], issue_comments=[])))
 
     def test_latest_codex_state_decides(self):
         """valet: a later Codex state with unresolved findings overrides an earlier clean one for the same head"""
@@ -508,9 +523,9 @@ class RoundThree(unittest.TestCase):
         c = {"user": {"login": "drive-by"}, "created_at": "2026-12-01T11:00:00Z",
              "body": f"APPROVED {HEAD}\n\nReviewer: claude:research#s2"}
         r = {"user": {"login": "drive-by"}, "state": "APPROVED", "body": "", "submitted_at": "2026-12-01T11:00:00Z", "commit_id": HEAD}
-        self.assertFalse(valet.readiness({}, facts(issue_comments=[c], reviews=[r]), CFG)[0])
+        self.assertFalse(counted(facts(issue_comments=[c], reviews=[r])))
         cfg = dict(CFG, trusted_logins=["drive-by"])
-        self.assertTrue(valet.readiness({}, facts(issue_comments=[c], reviews=[]), cfg)[0])
+        self.assertTrue(counted(facts(issue_comments=[c], reviews=[]), cfg))
 
 
 class AlreadyMergeable(unittest.TestCase):
@@ -536,7 +551,7 @@ class AlreadyMergeable(unittest.TestCase):
 
     def test_clean_without_direct_merge_goes_to_owner(self):
         """valet: a routine, ready PR that is already mergeable isn't armed; with direct_merge off it goes to the owner"""
-        (self.root / "governance" / "valet.json").write_text(json.dumps({"repos": ["o/r"], "mode": "live"}))
+        (self.root / "governance" / "valet.json").write_text(json.dumps({"repos": ["o/r"], "mode": "live", "kate_logins": [KATE]}))
         writes = []
         _, rows = valet.run(self.root, self.client(), write=lambda *a: writes.append(a), graphql=lambda q, v: None)
         one = next(r for r in rows if r["number"] == 1)
@@ -545,7 +560,7 @@ class AlreadyMergeable(unittest.TestCase):
 
     def test_clean_with_direct_merge_merges_pinned_to_head(self):
         """valet: with direct_merge on, an already-mergeable routine ready PR is merged pinned to the evaluated head"""
-        (self.root / "governance" / "valet.json").write_text(json.dumps({"repos": ["o/r"], "mode": "live", "direct_merge": True}))
+        (self.root / "governance" / "valet.json").write_text(json.dumps({"repos": ["o/r"], "mode": "live", "direct_merge": True, "kate_logins": [KATE]}))
         writes = []
         _, rows = valet.run(self.root, self.client(), write=lambda *a: writes.append(a), graphql=lambda q, v: None)
         self.assertIn(("PUT", "repos/o/r/pulls/1/merge", [("sha", HEAD), ("merge_method", "squash")]), writes)
@@ -560,9 +575,9 @@ class SecurityRoundOne(unittest.TestCase):
         plain = {"user": {"login": "eraevous"}, "created_at": "2026-12-01T11:00:00Z", "body": "LGTM"}
         other = dict(plain, body="LGTM bbbbbbb")
         named = dict(plain, body=f"LGTM for {HEAD}")
-        self.assertFalse(valet.readiness({}, facts(issue_comments=[plain]), CFG)[0])
-        self.assertFalse(valet.readiness({}, facts(issue_comments=[other]), CFG)[0])
-        self.assertTrue(valet.readiness({}, facts(issue_comments=[named]), CFG)[0])
+        self.assertFalse(counted(facts(issue_comments=[plain])))
+        self.assertFalse(counted(facts(issue_comments=[other])))
+        self.assertTrue(counted(facts(issue_comments=[named])))
         self.assertTrue(valet.names_head(f"approved {HEAD}", HEAD))
         self.assertFalse(valet.names_head("approved aaaaaa", HEAD))
         self.assertFalse(valet.names_head(f"LGTM {HEAD[:7]}", HEAD))   # a short prefix can be mined (security P2 on 2bf563f)
@@ -580,6 +595,56 @@ class SecurityRoundTwo(unittest.TestCase):
         self.assertTrue(any("Copilot review" in m for m in missing))
         self.assertTrue(valet.readiness({}, facts(changed_lines=80, reviews=[dict(cop, commit_id=HEAD)]),
                                         dict(CFG, copilot_on_head=True))[0])
+
+
+class CodexPlusKate(unittest.TestCase):
+    """Sheet 2026-12-02 reading 5 (HO-RK-20261202-9KCF): Zach, "Codex plus one more", the second "Kate (cross-family)"."""
+
+    def test_both_needed_on_the_exact_head(self):
+        """valet: ready needs Codex clean and API Kate clean, both on the full head SHA; either alone isn't enough"""
+        self.assertTrue(valet.readiness({}, facts(), CFG)[0])
+        ok, missing, _ = valet.readiness({}, facts(issue_comments=[codex_comment()]), CFG)
+        self.assertFalse(ok)
+        self.assertTrue(any("API Kate" in m for m in missing), missing)
+        ok, missing, _ = valet.readiness({}, facts(issue_comments=[kate_comment()]), CFG)
+        self.assertFalse(ok)
+        self.assertTrue(any("Codex" in m for m in missing), missing)
+        for sha in ("b" * 40, HEAD[:7], HEAD[:39], HEAD + "a"):   # another commit, a prefix, a near miss
+            self.assertFalse(valet.readiness({}, facts(issue_comments=[codex_comment(), kate_comment(sha=sha)]), CFG)[0], sha)
+        self.assertTrue(valet.readiness({}, facts(issue_comments=[codex_comment(), kate_comment(sha=HEAD.upper())]), CFG)[0])
+
+    def test_kate_verdict_and_newest_state(self):
+        """valet: Kate's verdict must be "clean"; her newest state for the head decides"""
+        ok, missing, _ = valet.readiness({}, facts(issue_comments=[codex_comment(), kate_comment(verdict="findings")]), CFG)
+        self.assertFalse(ok)
+        self.assertTrue(any("not clean" in m for m in missing), missing)
+        later_dirty = kate_comment(verdict="findings", at="2026-12-01T13:00:00Z")
+        self.assertFalse(valet.readiness({}, facts(issue_comments=[codex_comment(), kate_comment(), later_dirty]), CFG)[0])
+        later_clean = kate_comment(at="2026-12-01T13:00:00Z")
+        self.assertTrue(valet.readiness({}, facts(issue_comments=[codex_comment(), later_dirty, later_clean]), CFG)[0])
+
+    def test_claude_seat_cannot_post_a_kate_review(self):
+        """valet: a kate-review-state block counts only from kate_logins, never from an owner or trusted login (the seat Claude sessions post from)"""
+        for login in ("eraevous", "drive-by", "chatgpt-codex-connector[bot]"):
+            self.assertFalse(valet.readiness({}, facts(issue_comments=[codex_comment(), kate_comment(login=login)]), CFG)[0], login)
+        seat = dict(CFG, kate_logins=["eraevous", KATE], trusted_logins=["kairos-runner-eraevous[bot]"])
+        self.assertFalse(valet.readiness({}, facts(issue_comments=[codex_comment(), kate_comment(login="eraevous")]), seat)[0])
+        runner = dict(CFG, kate_logins=["kairos-runner-eraevous[bot]"], trusted_logins=["kairos-runner-eraevous[bot]"])
+        self.assertFalse(valet.readiness({}, facts(issue_comments=[codex_comment(),
+                                                    kate_comment(login="kairos-runner-eraevous[bot]")]), runner)[0])
+
+    def test_fails_closed_without_a_kate_login(self):
+        """valet: with no kate_logins configured (the default), nothing is ready, and the missing line says why"""
+        ok, missing, _ = valet.readiness({}, facts(), dict(valet.DEFAULTS))
+        self.assertFalse(ok)
+        self.assertTrue(any("kate_logins" in m for m in missing), missing)
+
+    def test_other_approvals_no_longer_suffice(self):
+        """valet: a GitHub APPROVED or the owner's LGTM naming the head is noted but doesn't replace Codex plus Kate"""
+        owner = {"user": {"login": "eraevous"}, "created_at": "2026-12-01T11:00:00Z", "body": f"LGTM {HEAD}"}
+        self.assertFalse(valet.readiness({}, facts(issue_comments=[owner, codex_comment()]), CFG)[0])
+        self.assertFalse(valet.readiness({}, facts(issue_comments=[owner, kate_comment()]), CFG)[0])
+        self.assertTrue(valet.readiness({}, facts(issue_comments=[owner, codex_comment(), kate_comment()]), CFG)[0])
 
 
 if __name__ == "__main__":
