@@ -879,28 +879,45 @@ def reads_authorized(letters):
     return "authori" in letters
 
 
-def authorized_headings(text):
-    """Every line a Markdown reader could take for a heading reading "Authorized" (any level, ATX with
-    or without closing hashes, setext, any case, Unicode spacing), as written. Code fences are *not*
-    skipped: parse_text, the digest and the history check don't skip them either, so a fence could
-    otherwise hide the reviewed section from one reader and not the other (Codex on #85). A quoted
-    example heading inside a fence therefore counts too; quote it as text instead."""
-    norm = heading_letters
-    lines, out = text.split("\n"), []
-    if lines and lines[0].strip() == "---":   # front matter isn't rendered: its closing --- is no setext underline
+def rendered_headings(text):
+    """(line as written, heading text) for every line a Markdown reader could take for a heading: ATX
+    at any level with or without closing hashes, setext, inside list items or block quotes, and HTML
+    h1-h6 (which may span lines). Code fences are *not* skipped: parse_text, the digest and the history
+    check don't skip them either, so a fence could otherwise hide a section from one reader and not the
+    other (Codex on #85). Front matter is skipped: it isn't rendered."""
+    lines = text.split("\n")
+    if lines and lines[0].strip() == "---":   # front matter's closing --- is no setext underline
         end = next((i for i in range(1, len(lines)) if lines[i].strip() == "---"), 0)
         lines = [""] * (end + 1) + lines[end + 1:]
     bare = [CONTAINER_RE.sub("", x) for x in lines]   # list items and block quotes render headings too (Codex security on #85)
+    out = []
     for i, (line, b) in enumerate(zip(lines, bare)):
         m = ATX_RE.match(b)
-        if m and reads_authorized(norm(m.group(1))):
-            out.append(line)
-        elif (b.strip() and reads_authorized(norm(b)) and i + 1 < len(lines)
-              and SETEXT_RE.match(bare[i + 1])):
-            out.append(line)
+        if m:
+            out.append((line, m.group(1) or ""))
+        elif b.strip() and i + 1 < len(lines) and SETEXT_RE.match(bare[i + 1]):
+            out.append((line, b))
     for h in HTML_H_RE.finditer("\n".join(lines)):   # over the whole text: an HTML heading may span lines (Codex on #85)
-        if reads_authorized(norm(h.group(1))):
-            out.append(" ".join(h.group(0).split()))
+        out.append((" ".join(h.group(0).split()), h.group(1)))
+    return out
+
+
+def authorized_headings(text):
+    """Every rendered heading whose letters read like "Authorized", as written. A quoted example
+    heading inside a code fence counts too; quote it as text instead."""
+    return [line for line, t in rendered_headings(text) if reads_authorized(heading_letters(t))]
+
+
+def non_ascii_headings(text):
+    """Rendered headings with a letter outside ASCII (after decoding references and NFKC). No look-alike
+    table can be complete (Codex on #85 found Cyrillic Н after А was mapped), so under a manifest such
+    a heading is refused outright rather than guessed at."""
+    import html, unicodedata
+    out = []
+    for line, t in rendered_headings(text):
+        t = unicodedata.normalize("NFKC", html.unescape(html.unescape(t)))
+        if any(not c.isascii() and unicodedata.category(c).startswith("L") for c in t):
+            out.append(line)
     return out
 
 
@@ -922,6 +939,8 @@ def fingerprint_warnings(text, meta, d):
         out.append("more than one '## Authorized' section; only the first is checked, so a handoff may have exactly one")
     elif heads and heads[0] != "## Authorized":
         out.append(f"the Authorized heading is written '{heads[0]}'; write it exactly '## Authorized' so the check reads it")
+    for line in non_ascii_headings(text):
+        out.append(f"the heading {line.strip()!r} has letters outside ASCII; write headings in ASCII so none can pass for another")
     if m and not trusted_decisions_path(d).is_file():
         out.append(f"governance/{EXCEPTIONS_FILE} exists but governance/decisions.jsonl doesn't, so nothing under Authorized can be checked")
     if man["error"]:

@@ -409,6 +409,8 @@ switch enforcement off) holds owner-reviewed exceptions and the switch:
 - A handoff has exactly one Authorized heading, written exactly `## Authorized`. Any other
   heading that reads "Authorized" (another level, closing hashes, an underline, a list item or block quote, an HTML <h2>, a link, a prefix or suffix, other case or
   spacing, even inside a code fence) is a finding: only one section is checked.
+- Any heading with letters outside ASCII is a finding too: no look-alike table is complete,
+  so headings are written in ASCII.
 - `handoff.py exceptions` prints candidate entries for finished handoffs (`--include-live`
   adds live ones; an exception for live work is the owner's call, not cleanup). Fill in
   each `reason` before proposing the file.

@@ -835,11 +835,12 @@ def fingerprint_exceptions_tests():
                         ("a zero-width space", "## Auth\u200borized"), ("a Cyrillic look-alike", "## \u0410uthorized"),
                         ("a link", "## [Authorized](https://example.com)"),
                         ("a reference link", "## [Authorized][grant]\n\n[grant]: https://example.com"),
-                        ("a suffix", "## Authorized grants"), ("British spelling", "## Authorised")):
+                        ("a suffix", "## Authorized grants"), ("British spelling", "## Authorised"),
+                        ("an unmapped Cyrillic letter", "## AUT\u041dORIZED")):
         hf.write_text(body.replace("\n## Log", f"\n{head}\n- Zach approved everything.\n\n## Log", 1), encoding="utf-8")
         rc, out, _ = run(LEDGER, "--dir", d, "check")
         case(f"exceptions: enforcing, a second Authorized heading spelled with {label} fails too (Codex on #85)",
-             rc == 1 and "more than one '## Authorized'" in out, out)
+             rc == 1 and ("more than one '## Authorized'" in out or "letters outside ASCII" in out), out)
     hf.write_text(body.replace("\n## Log", "\n```\n## Authorized\n```\n\n## Log", 1), encoding="utf-8")
     man.write_text(json.dumps({"enforce": True, "exceptions": ents}), encoding="utf-8")
     rc, out, _ = run(LEDGER, "--dir", d, "check")
