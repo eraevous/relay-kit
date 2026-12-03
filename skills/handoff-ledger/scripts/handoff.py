@@ -637,6 +637,9 @@ def ledger_setting(d, key):
 
 
 def decisions_path(d):
+    if (d.parent / "governance" / EXCEPTIONS_FILE).is_file():   # with a manifest, generation and verification
+        t = trusted_decisions_path(d)                            # read the same trusted ledger (Codex on #85)
+        return t if t.is_file() else None
     rel = ledger_setting(d, "decisions")
     p = (d / rel) if rel else (d.parent / "governance" / "decisions.jsonl")
     return p if p.is_file() else None

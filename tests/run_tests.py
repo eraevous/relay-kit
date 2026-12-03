@@ -819,6 +819,9 @@ def fingerprint_exceptions_tests():
     rc, out, _ = run(LEDGER, "--dir", d, "check")
     case("exceptions: enforcing, a handoffs-folder 'decisions' setting can't point the check away from governance/ (Codex on #85)",
          rc == 1 and "cites no decision" in out, out)
+    rc, fpo, _ = run(LEDGER, "--dir", d, "fingerprint", "DEC-001")
+    case("exceptions: with a manifest, `fingerprint` reads the same trusted ledger as the check (Codex on #85)",
+         rc == 0 and fpo.startswith("- Fingerprint: DEC-001 @"), fpo)
     (d / ".ledger.json").write_text('{"owner": "sam", "fingerprint_since": "2026-11-16T05:00Z"}', encoding="utf-8")
     led = gov / "decisions.jsonl"
     led.rename(gov / "moved.jsonl")
