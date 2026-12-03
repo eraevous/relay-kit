@@ -922,6 +922,14 @@ def fingerprint_exceptions_tests():
          rc == 1 and "archive: is a symlink" in out, out)
     (d / "archive").unlink()
     store.rename(d / "archive")
+    real = root / "handoffs-real"
+    d.rename(real)
+    d.symlink_to(real, target_is_directory=True)
+    rc, out, _ = run(LEDGER, "--dir", d, "check")
+    case("exceptions: enforcing, a handoffs folder that is itself a symlink fails closed (Codex security on #85)",
+         rc == 1 and "the handoffs folder is a symlink" in out, out)
+    d.unlink()
+    real.rename(d)
     fm = body.replace("\n---\n", "\ntouches: kairos/research/authority/\n---\n", 1)
     man.write_text(json.dumps({"enforce": True, "exceptions": ents}), encoding="utf-8")
     hf.write_text(fm, encoding="utf-8")
