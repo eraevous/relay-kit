@@ -1693,10 +1693,10 @@ def stale_format_warnings(d, files):
 
 def cmd_check(a):
     total, ids, per_file = [], {}, []
-    if exceptions_manifest(a.dir) is not None and pathlib.Path(a.dir).is_symlink():
-        # fail closed: the walk below lists only a link's target, so a handoffs folder replaced by a link would check
-        # whatever it points at (Codex security on #85)
-        print(f"PROBLEM {shown(str(a.dir))}: the handoffs folder is a symlink; it must be a folder of its own")
+    if exceptions_manifest(a.dir) is not None and (pathlib.Path(a.dir).is_symlink() or not pathlib.Path(a.dir).is_dir()):
+        # fail closed: the walk below lists only a link's target, and a missing folder lists nothing, so a handoffs
+        # folder replaced by a link or deleted would pass with nothing checked (Codex security on #85)
+        print(f"PROBLEM {shown(str(a.dir))}: the handoffs folder is missing or a symlink; it must be a folder of its own")
         sys.exit(1)
     files = sorted(a.dir.glob("HO-*.md"))
     total += stale_format_warnings(a.dir, files)
