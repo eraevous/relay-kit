@@ -1737,17 +1737,18 @@ def cmd_check(a):
                 if q.is_symlink() and rel.parts[0] != "outputs":
                     per_file.append((False, f"{rel.as_posix()}: is a symlink; the handoffs folder holds files and folders of its own"))
                 elif q.is_file() and rel.parts[0] == "outputs":
-                    # outputs/ isn't checked, so a handoff moved there would drop out (Codex security on #85): an output
-                    # never has a status: line beside a handoff id, nor an Authorized heading
+                    # outputs/ isn't checked, so a handoff moved there would drop out (Codex security on #85). A handoff
+                    # opens with front matter holding its id and status; an output that only quotes one (a review
+                    # report with a "## Authorized" example, say) doesn't (Codex on #85)
                     try:
                         out_text = q.read_bytes().decode("utf-8", "replace")
                     except OSError:
                         continue
-                    if (re.search(r"^#{1,6}[^\S\n]+Authori[sz]ed\b", out_text, re.M | re.I)
-                            or (re.search(rf"^[^\S\n]*id[^\S\n]*:[^\S\n]*['\"]?{ID_PAT}\b", out_text, re.M)
-                                and re.search(r"^[^\S\n]*status[^\S\n]*:", out_text, re.M))):
-                        per_file.append((False, f"{rel.as_posix()}: reads as a handoff (an id and status, or an Authorized "
-                                                "section) inside outputs/, which isn't checked; handoffs live outside outputs/"))
+                    fm = re.match(r"---[^\S\n]*\n(.*?)\n---[^\S\n]*(?:\n|$)", out_text, re.S)
+                    if fm and re.search(rf"^[^\S\n]*id[^\S\n]*:[^\S\n]*['\"]?{ID_PAT}\b", fm.group(1), re.M) \
+                            and re.search(r"^[^\S\n]*status[^\S\n]*:", fm.group(1), re.M):
+                        per_file.append((False, f"{rel.as_posix()}: is a handoff (front matter with an id and status) inside "
+                                                "outputs/, which isn't checked; handoffs live outside outputs/"))
                 elif q.is_file() and rel.parts[0] != "outputs" and not re.match(rf"^{ID_PAT}\.md$", n):
                     # a handoff renamed out of the HO-*.md pattern would drop out of every check above; --base catches
                     # it, but it's optional, so a file that still reads as a handoff is a problem here (Codex on #85)

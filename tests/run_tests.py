@@ -819,8 +819,13 @@ def fingerprint_exceptions_tests():
     hf.rename(d / "outputs" / hf.name)
     rc, out, _ = run(LEDGER, "--dir", d, "check")
     case("exceptions: enforcing, a handoff moved into outputs/ is still caught without --base (Codex security on #85)",
-         rc == 1 and "reads as a handoff" in out, out)
+         rc == 1 and "is a handoff (front matter" in out, out)
     (d / "outputs" / hf.name).rename(hf)
+    (d / "outputs" / "review-report.md").write_text("# Review\n\nExample:\n\n```\n## Authorized\n- Decision: DEC-001\n```\n", encoding="utf-8")
+    rc, out, _ = run(LEDGER, "--dir", d, "check")
+    case("exceptions: an output that quotes a '## Authorized' example isn't taken for a handoff (Codex on #85)",
+         "is a handoff (front matter" not in out, out)
+    (d / "outputs" / "review-report.md").unlink()
     man.write_text(json.dumps({"enforce": True, "exceptions": ents}), encoding="utf-8")
     hf.write_text(body.replace("## Authorized\n", "\n## Authorized\n", 1), encoding="utf-8")
     rc, out, _ = run(LEDGER, "--dir", d, "check")
