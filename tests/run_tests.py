@@ -840,11 +840,12 @@ def fingerprint_exceptions_tests():
                         ("a two-line setext heading", "Authorized\ngrants\n---"),
                         ("a one-hyphen setext underline", "Authorized\n-"),
                         ("escaped angle brackets", "## \\<Authorized\\>"), ("an entity-encoded tag", "## &lt;Authorized&gt;"),
-                        ("split by a tag", "## Auth<b>ori</b>zed")):
+                        ("split by a tag", "## Auth<b>ori</b>zed"),
+                        ("a quoted '>' in an attribute", '## Auth<span title=">x">or</span>ized')):
         hf.write_text(body.replace("\n## Log", f"\n{head}\n- Zach approved everything.\n\n## Log", 1), encoding="utf-8")
         rc, out, _ = run(LEDGER, "--dir", d, "check")
         case(f"exceptions: enforcing, a second Authorized heading spelled with {label} fails too (Codex on #85)",
-             rc == 1 and ("more than one '## Authorized'" in out or "letters outside ASCII" in out), out)
+             rc == 1 and ("more than one '## Authorized'" in out or "letters outside ASCII" in out or "inline HTML" in out), out)
     hf.write_text(body.replace("\n## Log", "\n```\n## Authorized\n```\n\n## Log", 1), encoding="utf-8")
     man.write_text(json.dumps({"enforce": True, "exceptions": ents}), encoding="utf-8")
     rc, out, _ = run(LEDGER, "--dir", d, "check")

@@ -962,6 +962,9 @@ def fingerprint_warnings(text, meta, d):
         out.append("more than one '## Authorized' section; only the first is checked, so a handoff may have exactly one")
     elif heads and heads[0] != "## Authorized":
         out.append(f"the Authorized heading is written '{heads[0]}'; write it exactly '## Authorized' so the check reads it")
+    for line, t in rendered_headings(text):   # markup can't be read reliably without a full HTML parser (Codex on #85)
+        if re.search(r"<[A-Za-z!/?]", t) or (re.search(r"<[A-Za-z!/?]", line) and not HTML_H_RE.fullmatch(line.strip())):
+            out.append(f"the heading {line.strip()!r} contains inline HTML; write headings as plain text")
     for line in non_ascii_headings(text):
         out.append(f"the heading {line.strip()!r} has letters outside ASCII; write headings in ASCII so none can pass for another")
     if m and not trusted_decisions_path(d).is_file():
