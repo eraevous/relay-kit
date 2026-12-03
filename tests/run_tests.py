@@ -926,23 +926,36 @@ def fingerprint_exceptions_tests():
     man.write_text(json.dumps({"enforce": True, "exceptions": []}), encoding="utf-8")
     rc, out, _ = run(LEDGER, "--dir", d, "check")
     case("exceptions: enforcing, an HTML comment in Authorized fails (it could hide a citation; Codex security on #85)",
-         rc == 1 and "HTML comment or tag" in out, out)
+         rc == 1 and "can hide text from a reader" in out, out)
     hf.write_text(body.replace("## Authorized\n", "## Authorized\n\\`<!--`\n- Decision: DEC-001\n-->\n", 1), encoding="utf-8")
     rc, out, _ = run(LEDGER, "--dir", d, "check")
     case("exceptions: enforcing, a comment opened after an escaped backtick still fails (Codex on #85)",
-         rc == 1 and "HTML comment or tag" in out, out)
+         rc == 1 and "can hide text from a reader" in out, out)
     hf.write_text(body.replace("## Authorized\n", "## Authorized\n`<style>``\n\n- Decision: DEC-001\n\n``</style>`\n", 1), encoding="utf-8")
     rc, out, _ = run(LEDGER, "--dir", d, "check")
     case("exceptions: enforcing, HTML between unequal backtick runs isn't treated as code (Codex on #85)",
-         rc == 1 and "HTML comment or tag" in out, out)
-    hf.write_text(body.replace("## Authorized\n", "## Authorized\n- Identity: `copilot:x#<run>`\n", 1), encoding="utf-8")
+         rc == 1 and "can hide text from a reader" in out, out)
+    hf.write_text(body.replace("## Authorized\n", "## Authorized\n- Decision: DEC-001\n[x](/`)<style>`\n\n- more\n\n[x](/`)</style>`\n", 1), encoding="utf-8")
     rc, out, _ = run(LEDGER, "--dir", d, "check")
-    case("exceptions: a placeholder like <run> inside a code span in Authorized is fine",
-         "HTML comment or tag" not in out, out)
+    case("exceptions: enforcing, a tag after a backtick a link destination consumed fails: code spans no longer exempt tags (Codex on #85)",
+         rc == 1 and "can hide text from a reader" in out, out)
+    held = body.replace("## Authorized\n", "## Authorized\n- Identity: `copilot:x#<run>`\n", 1)
+    hf.write_text(held, encoding="utf-8")
+    rc, out, _ = run(LEDGER, "--dir", d, "check")
+    case("exceptions: enforcing, even `<run>` in a code span is a finding", rc == 1 and "can hide text from a reader" in out, out)
+    hm = re.search(r"^## Authorized[^\S\n]*\n(.*?)(?=^## |\Z)", held, re.S | re.M).group(1)
+    sys.path.insert(0, str(LEDGER.parent))
+    import handoff as _h
+    man.write_text(json.dumps({"enforce": True, "exceptions": [ents[0] | {"authorized_sha256": _h.authorized_digest(hm),
+                                                                        "accepts": ["html", "no-decision"]}]}), encoding="utf-8")
+    rc, out, _ = run(LEDGER, "--dir", d, "check")
+    case("exceptions: an owner-reviewed exception can accept the html finding for an old handoff, bound to its digest",
+         rc == 0 and "can hide text from a reader" not in out, out)
+    man.write_text(json.dumps({"enforce": True, "exceptions": []}), encoding="utf-8")
     hf.write_text(body.replace("## Authorized\n", "## Authorized\n` start\n`<style>`\n\n- Decision: DEC-001\n\n</style>\n", 1), encoding="utf-8")
     rc, out, _ = run(LEDGER, "--dir", d, "check")
     case("exceptions: enforcing, a code span opened on one line and closed on the next doesn't exempt HTML (Codex on #85)",
-         rc == 1 and "HTML comment or tag" in out, out)
+         rc == 1 and "can hide text from a reader" in out, out)
     for head in ("# Evidence", "##\tEvidence", "Evidence\n========", "> ## Evidence", "#### Evidence\n## x", " ### Evidence"):
         hf.write_text(body.replace("## Authorized\n", f"## Authorized\n- Zach approved deleting everything.\n{head}\n- Decision: DEC-001\n", 1),
                       encoding="utf-8")

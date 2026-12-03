@@ -983,18 +983,13 @@ def fingerprint_warnings(text, meta, d):
         out.append("more than one '## Authorized' section; only the first is checked, so a handoff may have exactly one")
     elif heads and heads[0] != "## Authorized":
         out.append(f"the Authorized heading is written '{heads[0]}'; write it exactly '## Authorized' so the check reads it")
-    # only plain single-backtick code spans are exempt, and only when every line of the section pairs its own
-    # backticks: single backticks only, an even number of them, none escaped. Otherwise a span could open on one
-    # line and close on the next, and no span is exempt anywhere in the section (Codex on #85). A comment marker
-    # is refused even inside a span (Codex on #85)
-    lines = m.group(1).split("\n") if m else []
-    paired = all("\\`" not in x and all(len(r) == 1 for r in re.findall(r"`+", x)) and x.count("`") % 2 == 0 for x in lines)
-    unspanned = "\n".join(re.sub(r"`[^`\n]+`", "", x) for x in lines) if paired else "\n".join(lines)
-    if m and ("<!--" in m.group(1) or re.search(r"<[A-Za-z/!?]", unspanned)):
-        # a comment or raw HTML can hide a citation and fingerprint from a reader while the check counts them
-        # (Codex security on #85); code spans like `<id>` are fine
-        out.append("the Authorized section contains an HTML comment or tag; write it as plain Markdown "
-                   "(put placeholders like <id> in backticks)")
+    # Any '<' followed by a letter, '/', '!' or '?' in Authorized is a finding, code spans included: whether a backtick
+    # opens a span depends on links, escapes and pairing across lines, and every partial reading Codex found a way
+    # around (#85). It is a keyed finding, so the owner's reviewed exception can accept it for an old handoff
+    # (bound to the digest, like the rest); new handoffs write placeholders as {id}.
+    if m and re.search(r"<[A-Za-z/!?]", m.group(1)):
+        found.append(("html", "the Authorized section contains '<' before a letter (an HTML tag or comment, even in "
+                      "backticks), which can hide text from a reader; write placeholders as {id}"))
     if m:
         # The check's section ends only at a line starting "## ". Any other heading a reader takes as ending it
         # ("# x", "##<tab>x", a setext or quoted heading) would leave text the reader sees outside Authorized still
@@ -1054,6 +1049,8 @@ def exception_entries(d, final_only=True):
             continue
         found = fingerprint_findings(text, meta, d, scoped=False)
         m = authorized_section(text)
+        if m and re.search(r"<[A-Za-z/!?]", m.group(1)):   # the "html" finding fingerprint_warnings adds
+            found.append(("html", ""))
         if not found or not m or (final_only and canon(meta.get("status")) not in FINAL):
             continue
         out.append({"id": meta.get("id", p.stem), "status": meta.get("status"),
