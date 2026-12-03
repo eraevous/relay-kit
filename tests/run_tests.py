@@ -910,6 +910,14 @@ def fingerprint_exceptions_tests():
          rc == 1 and "but last log line says" in out, out)
     af.write_text(body, encoding="utf-8")
     af.rename(hf)
+    alone = TMP / "fp-standalone" / "skills" / "handoff-ledger" / "scripts"
+    alone.mkdir(parents=True, exist_ok=True)
+    shutil.copy(LEDGER, alone / "handoff.py")
+    man.write_text(json.dumps({"enforce": True, "exceptions": ents}), encoding="utf-8")
+    rc, out, _ = run(alone / "handoff.py", "--dir", d, "check")
+    case("exceptions: enforcing, a standalone copy without the lifecycle resolver fails closed (Codex security on #85)",
+         rc == 1 and "lifecycle resolver" in out, out)
+    man.write_text(json.dumps({"enforce": True, "exceptions": []}), encoding="utf-8")
     rc, fpo, _ = run(LEDGER, "--dir", d, "fingerprint", "DEC-001")
     case("exceptions: with a manifest, `fingerprint` reads the same trusted ledger as the check (Codex on #85)",
          rc == 0 and fpo.startswith("- Fingerprint: DEC-001 @"), fpo)

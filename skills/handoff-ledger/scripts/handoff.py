@@ -716,6 +716,12 @@ def cited_decisions(body):
     return list(dict.fromkeys("DEC-" + x for x in DEC_RE.findall(rest)))
 
 
+def lifecycle_path():
+    """The kit's shared lifecycle resolver, or None in a standalone copy of the skill."""
+    kit = pathlib.Path(__file__).resolve().parents[3]   # a checkout (tools/) or the installed package (relaykit/)
+    return next((x for x in (kit / "tools" / "lifecycle.py", kit / "lifecycle.py") if x.is_file()), None)
+
+
 def withdrawn(path):
     """{DEC-id: (applicability, [closing ids])} for adopted decisions that a later line superseded or
     revoked, by relay-kit's shared lifecycle rules (tools/lifecycle.py), so this check agrees with
@@ -723,8 +729,7 @@ def withdrawn(path):
     by repeating its own id (check_ledgers refuses repeats). Empty when lifecycle.py isn't beside this
     script's kit (a standalone copy of the skill): then only the cited line's own status is checked.
     None when the resolver is there but failed: the caller warns that the check didn't run."""
-    kit = pathlib.Path(__file__).resolve().parents[3]   # a checkout (tools/) or the installed package (relaykit/)
-    lc = next((x for x in (kit / "tools" / "lifecycle.py", kit / "lifecycle.py") if x.is_file()), None)
+    lc = lifecycle_path()
     if not lc:
         return {}
     try:   # a reader, never a gate: if the resolver can't run, the caller says so instead of failing
@@ -974,6 +979,9 @@ def fingerprint_warnings(text, meta, d):
             out.append(f"the heading {line.strip()!r} contains inline HTML; write headings as plain text")
     for line in non_ascii_headings(text):
         out.append(f"the heading {line.strip()!r} has letters outside ASCII; write headings in ASCII so none can pass for another")
+    if m and lifecycle_path() is None:   # fail closed: without the resolver a revoked decision would pass (Codex security on #85)
+        out.append("the kit's lifecycle resolver (tools/lifecycle.py) isn't beside this script, so revoked or superseded "
+                   "decisions can't be checked; run the check from a relay-kit checkout or the installed package")
     if m and not trusted_decisions_path(d).is_file():
         out.append(f"governance/{EXCEPTIONS_FILE} exists but governance/decisions.jsonl doesn't, so nothing under Authorized can be checked")
     if man["error"]:
