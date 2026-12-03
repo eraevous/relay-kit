@@ -1525,7 +1525,7 @@ def stale_format_warnings(d, files):
 
 
 def cmd_check(a):
-    total, ids = [], {}
+    total, ids, per_file = [], {}, []
     files = sorted(a.dir.glob("HO-*.md"))
     total += stale_format_warnings(a.dir, files)
     if a.base:
@@ -1537,17 +1537,26 @@ def cmd_check(a):
             problems.append(f"duplicate id with {ids[meta['id']]}")
         if meta:
             ids[meta.get("id")] = p.name
-        total += [f"{p.name}: {x}" for x in problems]
+        per_file += [(x.startswith("warning: "), f"{p.name}: {x.removeprefix('warning: ')}") for x in problems]
     if exceptions_manifest(a.dir) is not None:   # archiving a handoff must not take it out of enforcement (Codex on #85)
         for p in archived_handoffs(a.dir):   # every per-file rule, so status must agree with the log (Codex on #85)
             problems, meta, _ = problems_in(p.read_text(encoding="utf-8"), p.stem, a.dir / "outputs")
-            total += [f"{p.relative_to(a.dir).as_posix()}: {x}" for x in problems]
+            per_file += [(x.startswith("warning: "), f"{p.relative_to(a.dir).as_posix()}: {x.removeprefix('warning: ')}")
+                         for x in problems]
+    # A path is the writer's: severity is decided before it is prefixed (above), and a path that could
+    # pass for a severity marker or a second line is refused outright (Codex on #85: 'archive: warning: /').
+    for q in sorted(a.dir.rglob("HO-*.md")):
+        rel = q.relative_to(a.dir).as_posix()
+        if any(c in rel for c in ":\n\r"):
+            per_file.append((False, f"{rel!r}: a handoff path may not contain ':' or a line break"))
     if (a.dir / LOCK).exists():
         total.append(f"{LOCK} exists: an update is running or was interrupted")
     warnings = [x for x in total if ": warning: " in x]
     total = [x for x in total if ": warning: " not in x]
+    warnings = [w.replace(": warning: ", ": ", 1) for w in warnings] + [x for warn, x in per_file if warn]
+    total += [x for warn, x in per_file if not warn]
     for w in warnings:
-        print("WARNING", shown(w.replace(": warning: ", ": ", 1)))
+        print("WARNING", shown(w))
     for t in total:
         print("PROBLEM", shown(t))
     print(f"{len(files)} handoff(s), {len(total)} problem(s)" + (f", {len(warnings)} warning(s)" if warnings else "")

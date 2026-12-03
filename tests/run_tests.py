@@ -869,6 +869,14 @@ def fingerprint_exceptions_tests():
     rc, out, _ = run(LEDGER, "--dir", d, "check")
     case("exceptions: enforcing, moving a failing handoff into an archive folder doesn't take it out of the check (Codex on #85)",
          rc == 1 and "archive/" + hf.name in out and "cites no decision" in out, out)
+    trick = d / "archive: warning: "
+    trick.mkdir()
+    (d / "archive" / hf.name).rename(trick / hf.name)
+    rc, out, _ = run(LEDGER, "--dir", d, "check")
+    case("exceptions: enforcing, a folder named like a severity marker can't turn failures into warnings (Codex on #85)",
+         rc == 1 and "may not contain ':'" in out, out)
+    (trick / hf.name).rename(d / "archive" / hf.name)
+    trick.rmdir()
     af = d / "archive" / hf.name
     af.write_text(re.sub(r"^status: .*$", "status: prepared", af.read_text(encoding="utf-8"), count=1, flags=re.M), encoding="utf-8")
     rc, out, _ = run(LEDGER, "--dir", d, "check")
