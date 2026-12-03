@@ -1036,6 +1036,11 @@ def fingerprint_warnings(text, meta, d):
             # prepared handoff exempt as a draft, or a citation (Codex security on #85)
             out.append("the Authorized section contains a link reference definition ([label]: ...), which isn't shown "
                        "to a reader; write links inline")
+    if re.search("[\r\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029]", text):
+        # the checks split lines on \n only; parse_text and some readers also split on these, so a heading or grant
+        # could sit inside what the check reads as one front-matter value (Codex security on #85)
+        out.append("the handoff contains a line separator other than a newline (CR, VT, FF, NEL, U+2028 or similar); "
+                   "save it with plain \\n line endings")
     if text.startswith("---"):
         # a renderer without front-matter support shows these lines as Markdown, so a "## Authorized" or a grant
         # hidden there would be read but never checked (Codex security on #85): only the tool's own keys, one per line
