@@ -908,7 +908,7 @@ def rendered_headings(text):
         m = ATX_RE.match(b)
         if m:
             out.append((line, m.group(1) or ""))
-        elif b.strip() and i + 1 < len(lines) and SETEXT_RE.match(bare[i + 1]):
+        elif b.strip() and i + 1 < len(lines) and (SETEXT_RE.match(bare[i + 1]) or SETEXT_RE.match(lines[i + 1])):   # a lone '-' is an underline, not an empty list item (Codex on #85)
             j = i   # a setext heading is the whole paragraph above the underline (Codex on #85)
             while j > 0 and bare[j - 1].strip() and not ATX_RE.match(bare[j - 1]) and not SETEXT_RE.match(bare[j - 1]):
                 j -= 1
