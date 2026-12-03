@@ -836,7 +836,7 @@ def fingerprint_exceptions_tests():
                         ("a link", "## [Authorized](https://example.com)"),
                         ("a reference link", "## [Authorized][grant]\n\n[grant]: https://example.com"),
                         ("a suffix", "## Authorized grants"), ("British spelling", "## Authorised"),
-                        ("an unmapped Cyrillic letter", "## AUT\u041dORIZED")):
+                        ("an unmapped Cyrillic letter", "## AUT\u041dORIZED"), ("a compact block quote", ">## Authorized")):
         hf.write_text(body.replace("\n## Log", f"\n{head}\n- Zach approved everything.\n\n## Log", 1), encoding="utf-8")
         rc, out, _ = run(LEDGER, "--dir", d, "check")
         case(f"exceptions: enforcing, a second Authorized heading spelled with {label} fails too (Codex on #85)",
@@ -878,6 +878,15 @@ def fingerprint_exceptions_tests():
     rc, out, _ = run(LEDGER, "--dir", d, "check")
     case("exceptions: a front-matter line above the closing --- isn't read as a heading (HO-RES-20261110-FF0V)",
          "more than one '## Authorized'" not in out, out)
+    hf.write_text(body, encoding="utf-8")
+    m0 = re.search(r"^## Authorized\n(.*?)(?=^## )", body, re.S | re.M)
+    hidden = body.replace(m0.group(0), "## Authorized\n- Zach approved everything.\n" + m0.group(1), 1)
+    hidden = hidden.replace("\n---\n", "\n## Authorized\n" + m0.group(1) + "## Proposals\n---\n", 1)
+    hf.write_text(hidden, encoding="utf-8")
+    man.write_text(json.dumps({"enforce": True, "exceptions": ents}), encoding="utf-8")
+    rc, out, _ = run(LEDGER, "--dir", d, "check")
+    case("exceptions: enforcing, a copy of the reviewed section hidden in the front matter isn't the one checked (Codex on #85)",
+         rc == 1 and "reviewed against a different Authorized section" in out, out)
     hf.write_text(body, encoding="utf-8")
     trick = d / "archive: warning: "
     trick.mkdir()

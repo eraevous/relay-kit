@@ -630,6 +630,19 @@ AUTH_RE = re.compile(r"^## Authorized[^\S\n]*\n(.*?)(?=^## |\Z)", re.S | re.M)
 _LEDGER_CACHE = {}
 
 
+def authorized_section(text):
+    """The Authorized section of the body: front matter is masked (same length, so offsets still fit
+    the original text), so a copy of the section hidden in the front matter is never the one checked,
+    digested or fingerprinted (Codex on #85). The heading scan skips front matter the same way."""
+    if text.startswith("---"):
+        lines = text.split("\n")
+        end = next((i for i in range(1, len(lines)) if lines[i].strip() == "---"), 0)
+        if end:
+            cut = sum(len(x) + 1 for x in lines[:end + 1])
+            text = re.sub(r"[^\n]", " ", text[:cut]) + text[cut:]
+    return AUTH_RE.search(text)
+
+
 def ledger_setting(d, key):
     try:
         return json.loads((d / ".ledger.json").read_text(encoding="utf-8")).get(key)
@@ -737,7 +750,7 @@ def add_fingerprints(text, d):
     """Append a fingerprint for each decision the Authorized section cites and doesn't yet carry.
     Appends only, at the end of the section, so the section still grows by appending (history check)."""
     path = decisions_path(d)
-    m = AUTH_RE.search(text)
+    m = authorized_section(text)
     if not path or not m:
         return text
     body = m.group(1)
@@ -798,7 +811,7 @@ def fingerprint_findings(text, meta, d, scoped=True, path=None):
     path = path or (decisions_path(d) if scoped else trusted_decisions_path(d))
     if not path or not path.is_file():
         return []
-    m = AUTH_RE.search(text)
+    m = authorized_section(text)
     if not m:
         return []
     idx, out, body = decision_index(path), [], m.group(1)
@@ -847,7 +860,7 @@ def fingerprint_findings(text, meta, d, scoped=True, path=None):
 
 
 ATX_RE = re.compile(r"^ {0,3}#{1,6}(?:[^\S\n]+(.*?))?(?:[^\S\n]+#+)?[^\S\n]*$")
-CONTAINER_RE = re.compile(r"^(?:[^\S\n]*(?:>|[-*+]|\d{1,9}[.)])(?=[^\S\n]|$|>))*[^\S\n]*")   # nested quote/list markers
+CONTAINER_RE = re.compile(r"^(?:[^\S\n]*(?:>|(?:[-*+]|\d{1,9}[.)])(?=[^\S\n]|$|>)))*[^\S\n]*")   # nested quote/list markers; '>' needs no space (Codex on #85)
 HTML_H_RE = re.compile(r"<h[1-6]\b[^>]*>(.*?)</h[1-6]\s*>", re.I | re.S)
 SETEXT_RE = re.compile(r"^ {0,3}(?:=+|-+)[^\S\n]*$")
 # Latin look-alikes a reader would see as the ASCII letter (Cyrillic, Greek, a few small capitals)
@@ -932,7 +945,7 @@ def fingerprint_warnings(text, meta, d):
     found = fingerprint_findings(text, meta, d, scoped=False)
     hid = meta.get("id", "")
     ex = man["exceptions"].get(hid)
-    m = AUTH_RE.search(text)
+    m = authorized_section(text)
     out = []
     heads = authorized_headings(text)
     if len(heads) > 1:   # any spelling a Markdown reader takes for Authorized; only the first is checked (Codex security on #85)
@@ -971,7 +984,7 @@ def exception_entries(d, final_only=True):
         except Refused:
             continue
         found = fingerprint_findings(text, meta, d, scoped=False)
-        m = AUTH_RE.search(text)
+        m = authorized_section(text)
         if not found or not m or (final_only and canon(meta.get("status")) not in FINAL):
             continue
         out.append({"id": meta.get("id", p.stem), "status": meta.get("status"),
