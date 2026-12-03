@@ -906,6 +906,14 @@ def fingerprint_exceptions_tests():
     rc, out, _ = run(LEDGER, "--dir", d, "check")
     case("exceptions: enforcing, moving a failing handoff into an archive folder doesn't take it out of the check (Codex on #85)",
          rc == 1 and "archive/" + hf.name in out and "cites no decision" in out, out)
+    arch, hidden = d / "archive" / hf.name, d / "outputs" / ("hidden-" + hf.name)
+    arch.rename(hidden)
+    arch.symlink_to(hidden)
+    rc, out, _ = run(LEDGER, "--dir", d, "check")
+    case("exceptions: enforcing, an archived handoff replaced by a symlink fails without --base (Codex on #85)",
+         rc == 1 and "is a symlink" in out, out)
+    arch.unlink()
+    hidden.rename(arch)
     fm = body.replace("\n---\n", "\ntouches: kairos/research/authority/\n---\n", 1)
     man.write_text(json.dumps({"enforce": True, "exceptions": ents}), encoding="utf-8")
     hf.write_text(fm, encoding="utf-8")

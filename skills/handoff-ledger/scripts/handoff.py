@@ -1710,6 +1710,10 @@ def cmd_check(a):
             problems, meta, _ = problems_in(p.read_text(encoding="utf-8"), p.stem, a.dir / "outputs")
             per_file += [(x.startswith("warning: "), f"{p.relative_to(a.dir).as_posix()}: {x.removeprefix('warning: ')}")
                          for x in problems]
+        for q in sorted(a.dir.rglob("HO-*.md")):   # without --base too: a link would drop the file from the checks above
+            rel = q.relative_to(a.dir)            # (archived_handoffs skips links), so it is a problem here (Codex on #85)
+            if q.is_symlink() and rel.parts[0] != "outputs" and re.match(rf"^{ID_PAT}\.md$", q.name):
+                per_file.append((False, f"{rel.as_posix()}: is a symlink; a handoff must be a file of its own"))
     # A path is the writer's: severity is decided before it is prefixed (above), and a path that could
     # pass for a severity marker or a second line is refused outright (Codex on #85: 'archive: warning: /').
     for q in sorted(a.dir.rglob("HO-*.md")):
