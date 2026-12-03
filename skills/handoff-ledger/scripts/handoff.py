@@ -858,6 +858,8 @@ def fingerprint_warnings(text, meta, d):
     ex = man["exceptions"].get(hid)
     m = AUTH_RE.search(text)
     out = []
+    if len(re.findall(r"^## Authorized[ \t]*$", text, re.M)) > 1:   # only the first is checked and digested (Codex security on #85)
+        out.append("more than one '## Authorized' section; only the first is checked, so a handoff may have exactly one")
     if m and not trusted_decisions_path(d).is_file():
         out.append(f"governance/{EXCEPTIONS_FILE} exists but governance/decisions.jsonl doesn't, so nothing under Authorized can be checked")
     if man["error"]:

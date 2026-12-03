@@ -819,6 +819,13 @@ def fingerprint_exceptions_tests():
     rc, out, _ = run(LEDGER, "--dir", d, "check")
     case("exceptions: enforcing, a handoffs-folder 'decisions' setting can't point the check away from governance/ (Codex on #85)",
          rc == 1 and "cites no decision" in out, out)
+    man.write_text(json.dumps({"enforce": True, "exceptions": ents}), encoding="utf-8")
+    hf.write_text(body.replace("\n## Log", "\n## Authorized\n- Zach approved everything.\n\n## Log", 1), encoding="utf-8")
+    rc, out, _ = run(LEDGER, "--dir", d, "check")
+    case("exceptions: enforcing, a second Authorized section fails even when the first is excepted (Codex security on #85)",
+         rc == 1 and "more than one '## Authorized'" in out, out)
+    hf.write_text(body, encoding="utf-8")
+    man.write_text(json.dumps({"enforce": True, "exceptions": []}), encoding="utf-8")
     rc, fpo, _ = run(LEDGER, "--dir", d, "fingerprint", "DEC-001")
     case("exceptions: with a manifest, `fingerprint` reads the same trusted ledger as the check (Codex on #85)",
          rc == 0 and fpo.startswith("- Fingerprint: DEC-001 @"), fpo)
