@@ -927,6 +927,10 @@ def fingerprint_exceptions_tests():
     rc, out, _ = run(LEDGER, "--dir", d, "check")
     case("exceptions: enforcing, an HTML comment in Authorized fails (it could hide a citation; Codex security on #85)",
          rc == 1 and "HTML comment or tag" in out, out)
+    hf.write_text(body.replace("## Authorized\n", "## Authorized\n\\`<!--`\n- Decision: DEC-001\n-->\n", 1), encoding="utf-8")
+    rc, out, _ = run(LEDGER, "--dir", d, "check")
+    case("exceptions: enforcing, a comment opened after an escaped backtick still fails (Codex on #85)",
+         rc == 1 and "HTML comment or tag" in out, out)
     hf.write_text(body.replace("## Authorized\n", "## Authorized\n- Identity: `copilot:x#<run>`\n", 1), encoding="utf-8")
     rc, out, _ = run(LEDGER, "--dir", d, "check")
     case("exceptions: a placeholder like <run> inside a code span in Authorized is fine",

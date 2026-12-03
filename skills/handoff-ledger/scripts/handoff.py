@@ -979,7 +979,10 @@ def fingerprint_warnings(text, meta, d):
         out.append("more than one '## Authorized' section; only the first is checked, so a handoff may have exactly one")
     elif heads and heads[0] != "## Authorized":
         out.append(f"the Authorized heading is written '{heads[0]}'; write it exactly '## Authorized' so the check reads it")
-    if m and re.search(r"<!--|<[A-Za-z/!?]", re.sub(r"`+[^`\n]*`+", "", m.group(1))):
+    # code spans are exempt only on lines without an escaped backtick (which isn't a delimiter); a comment
+    # marker is refused even inside one (Codex on #85)
+    unspanned = "\n".join(x if "\\`" in x else re.sub(r"`+[^`\n]*`+", "", x) for x in m.group(1).split("\n")) if m else ""
+    if m and ("<!--" in m.group(1) or re.search(r"<[A-Za-z/!?]", unspanned)):
         # a comment or raw HTML can hide a citation and fingerprint from a reader while the check counts them
         # (Codex security on #85); code spans like `<id>` are fine
         out.append("the Authorized section contains an HTML comment or tag; write it as plain Markdown "
