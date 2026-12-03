@@ -862,7 +862,9 @@ def fingerprint_findings(text, meta, d, scoped=True, path=None):
     # with a manifest, a filled-in prepared handoff is checked like a delivered one, since SKILL.md tells a
     # recipient to do the work of one whose delivery wasn't recorded (Codex security on #85)
     draft = st == "prepared" and (scoped or TODO_RE.search(body))
-    if (not since or (created and created >= since)) and st != "canceled" and not draft:
+    # without a manifest these two stay opt-in by fingerprint_since, as before (Codex on #85); with one, no cutoff
+    in_time = (not scoped) or bool(since and created and created >= since)
+    if in_time and st != "canceled" and not draft:
         have = {f[0] for f in FP_RE.findall(body)}
         missing = [dec for dec in cited if dec not in have and idx.get(dec)]
         for dec in missing:   # one key per decision, so fixing one doesn't void an exception for the rest (Codex on #85)

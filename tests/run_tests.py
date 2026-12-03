@@ -921,6 +921,13 @@ def fingerprint_exceptions_tests():
     case("exceptions: enforcing, a prepared draft with a TODO under Authorized isn't held to it yet",
          "cites no decision" not in out, out)
     hf.write_text(body, encoding="utf-8")
+    man.unlink()
+    (d / ".ledger.json").write_text('{"owner": "sam"}', encoding="utf-8")
+    rc, out, _ = run(LEDGER, "--dir", d, "check")
+    case("exceptions: without a manifest or fingerprint_since, no-decision stays off as before (Codex on #85)",
+         "cites no decision" not in out, out)
+    (d / ".ledger.json").write_text('{"owner": "sam", "fingerprint_since": "2026-11-16T05:00Z"}', encoding="utf-8")
+    man.write_text(json.dumps({"enforce": True, "exceptions": []}), encoding="utf-8")
     alone = TMP / "fp-standalone" / "skills" / "handoff-ledger" / "scripts"
     alone.mkdir(parents=True, exist_ok=True)
     shutil.copy(LEDGER, alone / "handoff.py")
