@@ -909,7 +909,10 @@ def rendered_headings(text):
         if m:
             out.append((line, m.group(1) or ""))
         elif b.strip() and i + 1 < len(lines) and SETEXT_RE.match(bare[i + 1]):
-            out.append((line, b))
+            j = i   # a setext heading is the whole paragraph above the underline (Codex on #85)
+            while j > 0 and bare[j - 1].strip() and not ATX_RE.match(bare[j - 1]) and not SETEXT_RE.match(bare[j - 1]):
+                j -= 1
+            out.append((line, " ".join(x.strip() for x in bare[j:i + 1])))
     for h in HTML_H_RE.finditer("\n".join(lines)):   # over the whole text: an HTML heading may span lines (Codex on #85)
         out.append((" ".join(h.group(0).split()), h.group(1)))
     return out
