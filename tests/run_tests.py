@@ -761,6 +761,7 @@ def fingerprint_exceptions_tests():
     (d / ".ledger.json").write_text('{"owner": "sam", "fingerprint_since": "2026-11-16T05:00Z"}', encoding="utf-8")
     g = lambda *a: subprocess.run(["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@t", *a], capture_output=True, text=True)
     g("init", "-q"); g("add", "-A"); g("commit", "-qm", "ledger")
+    g("update-ref", "refs/remotes/origin/main", "HEAD")   # the shared baseline enforcement compares against
     (d / FIXTURE.name).write_text(FIXTURE.read_text(encoding="utf-8"), encoding="utf-8")   # created 2026-10-28, cites nothing
     setstate(d, "sent", "claude:relay-kit", "test", )
     hf = d / FIXTURE.name
@@ -1133,6 +1134,18 @@ def fingerprint_exceptions_tests():
     full, _, _ = run(LEDGER, "--dir", d, "fingerprint", "DEC-001")
     case("exceptions: in a shallow clone the fingerprint's commit is 'uncommitted', not the graft (TBDM finding)",
          rc == 0 and " @ uncommitted sha256:" in out, out + err)
+    g("add", "-A"); g("commit", "-qm", "handoff"); g("update-ref", "refs/remotes/origin/main", "HEAD")
+    gone = d / "outputs" / hf.name
+    gone.write_text(re.sub(r"^status:.*\n", "", body, count=1, flags=re.M), encoding="utf-8")
+    hf.unlink()
+    man.write_text(json.dumps({"enforce": True, "exceptions": []}), encoding="utf-8")
+    rc, out, _ = run(LEDGER, "--dir", d, "check")
+    case("exceptions: enforcing, check without --base compares with origin/main, so a handoff moved into outputs/ with "
+         "its status line deleted is still caught as removed (Codex security on #85)", rc == 1 and hf.name in out, out)
+    hf.write_text(body, encoding="utf-8"); gone.unlink()
+    g("update-ref", "-d", "refs/remotes/origin/main")
+    rc, out, _ = run(LEDGER, "--dir", d, "check")
+    case("exceptions: enforcing with no --base and no origin/main fails closed", rc == 1 and "history baseline" in out, out)
 
 
 # ---------------- capture -> seed / SSD ----------------

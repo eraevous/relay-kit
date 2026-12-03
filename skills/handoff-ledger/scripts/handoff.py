@@ -1712,6 +1712,18 @@ def cmd_check(a):
         sys.exit(1)
     files = sorted(a.dir.glob("HO-*.md"))
     total += stale_format_warnings(a.dir, files)
+    man = exceptions_manifest(a.dir)
+    if man is not None and man["enforce"] and not a.base:
+        # enforcing needs history: a handoff deleted, or edited out of being one (no status line) and moved, can't be told
+        # from one that never existed without a baseline (Codex security on #85). Default to the shared main branch;
+        # with none, fail closed rather than pass on an unbaselined tree
+        ok = subprocess.run(["git", "-C", str(a.dir), "rev-parse", "--verify", "--quiet", "origin/main"],
+                            capture_output=True, text=True, encoding="utf-8").returncode == 0
+        if ok:
+            a.base = "origin/main"
+        else:
+            total.append(f"enforcing needs a history baseline to catch removed handoffs, and there's no origin/main here; "
+                         "run check with --base <revision>")
     if a.base:
         total += history_problems(a.dir, a.base)
         total += output_warnings(a.dir, a.base)

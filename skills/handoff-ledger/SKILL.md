@@ -407,6 +407,8 @@ switch enforcement off) holds owner-reviewed exceptions and the switch:
   excepted findings separately: accepted, not verified.
 - `"enforce": true` turns every unexcepted finding into a problem: `check` fails and `set`
   refuses. A manifest that can't be read enforces with no exceptions.
+- Enforcing, `check` always compares with history, so a removed or relocated handoff is caught:
+  `--base <revision>` if given, otherwise `origin/main`; with neither it fails closed.
 - A handoff has exactly one Authorized heading, written exactly `## Authorized`. Any other
   heading that reads "Authorized" (another level, closing hashes, an underline, a list item or block quote, an HTML <h2>, a link, a prefix or suffix, other case or
   spacing, even inside a code fence) is a finding: only one section is checked.
