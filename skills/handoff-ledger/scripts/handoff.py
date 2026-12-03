@@ -850,14 +850,34 @@ ATX_RE = re.compile(r"^ {0,3}#{1,6}(?:[^\S\n]+(.*?))?(?:[^\S\n]+#+)?[^\S\n]*$")
 CONTAINER_RE = re.compile(r"^(?:[^\S\n]*(?:>|[-*+]|\d{1,9}[.)])(?=[^\S\n]|$|>))*[^\S\n]*")   # nested quote/list markers
 HTML_H_RE = re.compile(r"<h[1-6]\b[^>]*>(.*?)</h[1-6]\s*>", re.I | re.S)
 SETEXT_RE = re.compile(r"^ {0,3}(?:=+|-+)[^\S\n]*$")
+# Latin look-alikes a reader would see as the ASCII letter (Cyrillic, Greek, a few small capitals)
+CONFUSABLE = str.maketrans("аеорсіјԁսхуһԛԝѕɑοαιεριτυνκηχϲᴀᴅᴇɪᴏᴛᴜᴢʀ",
+                           "aeopcijduxyhqwsaoaieeptuvknxcadeiotuzr")
+
+
+def heading_letters(t):
+    """The letters a reader sees in a heading's text: HTML character references decoded, tags and
+    Markdown links/emphasis/escapes reduced to their text, invisible format characters dropped,
+    NFKC, look-alike letters mapped to ASCII, case folded, then letters only. So `**Authorized**`,
+    `Author&#105;zed`, `Auth\u200borized` and a Cyrillic `а` all read "authorized" (Codex on #85)."""
+    import html, unicodedata
+    t = t or ""
+    for _ in range(2):   # one level of references renders; a second catches &amp;#105; shown literally as well
+        t = html.unescape(t)
+    t = re.sub(r"!?\[([^\]]*)\]\([^)]*\)", r"\1", t)   # [text](url), ![alt](src)
+    t = re.sub(r"<[^>]*>", "", t)
+    t = "".join(c for c in unicodedata.normalize("NFKC", t) if unicodedata.category(c) != "Cf")
+    t = unicodedata.normalize("NFKD", t.casefold().translate(CONFUSABLE))
+    return "".join(c for c in t if c.isascii() and c.isalpha())
+
+
 def authorized_headings(text):
     """Every line a Markdown reader could take for a heading reading "Authorized" (any level, ATX with
     or without closing hashes, setext, any case, Unicode spacing), as written. Code fences are *not*
     skipped: parse_text, the digest and the history check don't skip them either, so a fence could
     otherwise hide the reviewed section from one reader and not the other (Codex on #85). A quoted
     example heading inside a fence therefore counts too; quote it as text instead."""
-    import unicodedata
-    norm = lambda t: " ".join(unicodedata.normalize("NFKC", t or "").split()).casefold()
+    norm = heading_letters
     lines, out = text.split("\n"), []
     bare = [CONTAINER_RE.sub("", x) for x in lines]   # list items and block quotes render headings too (Codex security on #85)
     for i, (line, b) in enumerate(zip(lines, bare)):
@@ -868,7 +888,7 @@ def authorized_headings(text):
               and SETEXT_RE.match(bare[i + 1])):
             out.append(line)
     for h in HTML_H_RE.finditer(text):   # over the whole text: an HTML heading may span lines (Codex on #85)
-        if norm(re.sub(r"<[^>]*>", "", h.group(1))) == "authorized":
+        if norm(h.group(1)) == "authorized":
             out.append(" ".join(h.group(0).split()))
     return out
 

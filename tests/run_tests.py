@@ -830,7 +830,10 @@ def fingerprint_exceptions_tests():
                         ("a block quote", "> ## Authorized"), ("a nested quote in a list", "1. > ### Authorized ##"),
                         ("an HTML heading", "<h2>Authorized</h2>"),
                         ("an HTML heading over three lines", "<h2>\nAuthorized\n</h2>"),
-                        ("an HTML heading with inner markup", "<H3 class=x><em>Authorized</em></H3>")):
+                        ("an HTML heading with inner markup", "<H3 class=x><em>Authorized</em></H3>"),
+                        ("a character reference", "<h2>Author&#105;zed</h2>"), ("emphasis", "## **Authorized**"),
+                        ("a zero-width space", "## Auth\u200borized"), ("a Cyrillic look-alike", "## \u0410uthorized"),
+                        ("a link", "## [Authorized](https://example.com)")):
         hf.write_text(body.replace("\n## Log", f"\n{head}\n- Zach approved everything.\n\n## Log", 1), encoding="utf-8")
         rc, out, _ = run(LEDGER, "--dir", d, "check")
         case(f"exceptions: enforcing, a second Authorized heading spelled with {label} fails too (Codex on #85)",
