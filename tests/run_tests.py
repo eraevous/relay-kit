@@ -834,6 +834,10 @@ def fingerprint_exceptions_tests():
     rc, out, _ = run(LEDGER, "--dir", d, "check")
     case("exceptions: enforcing, an Authorized heading ending in a non-breaking space is still checked (Codex on #85)",
          rc == 1 and "cites no decision" in out, out)
+    hf.write_text(body.replace("## Authorized\n", "## Authorized\n- Decision: DEC-001.\n", 1), encoding="utf-8")
+    r = setstate(d, "acknowledged", "chatgpt:ada", "read")
+    case("exceptions: enforcing, `set` fills a missing fingerprint instead of refusing over it (Codex on #85)",
+         r[0] == 0 and "- Fingerprint: DEC-001 @" in hf.read_text(encoding="utf-8"), r[1] + r[2])
     hf.write_text(body, encoding="utf-8")
     rc, fpo, _ = run(LEDGER, "--dir", d, "fingerprint", "DEC-001")
     case("exceptions: with a manifest, `fingerprint` reads the same trusted ledger as the check (Codex on #85)",

@@ -1127,7 +1127,10 @@ def cmd_set(a):
     with Lock(a.dir.resolve()):
         text = p.read_text(encoding="utf-8")
         digest = hashlib.sha256(text.encode()).hexdigest()
-        problems, meta, log = problems_in(text, p.stem, a.dir / "outputs")
+        # judge the file as this `set` will leave its fingerprints: it fills missing ones itself, so an
+        # enforced missing-fp must not refuse the very step that fixes it (Codex on #85); the result is re-checked below
+        fills = not is_note and a.state not in ("prepared", "canceled")
+        problems, meta, log = problems_in(add_fingerprints(text, a.dir) if fills else text, p.stem, a.dir / "outputs")
         problems = [x for x in problems if not x.startswith("warning:")]   # warnings never block
         if problems:
             raise Refused("the file has problems; fix them first (or record 'blocked' by hand):\n  " + "\n  ".join(problems))
