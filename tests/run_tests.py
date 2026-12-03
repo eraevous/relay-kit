@@ -869,7 +869,13 @@ def fingerprint_exceptions_tests():
     rc, out, _ = run(LEDGER, "--dir", d, "check")
     case("exceptions: enforcing, moving a failing handoff into an archive folder doesn't take it out of the check (Codex on #85)",
          rc == 1 and "archive/" + hf.name in out and "cites no decision" in out, out)
-    (d / "archive" / hf.name).rename(hf)
+    af = d / "archive" / hf.name
+    af.write_text(re.sub(r"^status: .*$", "status: prepared", af.read_text(encoding="utf-8"), count=1, flags=re.M), encoding="utf-8")
+    rc, out, _ = run(LEDGER, "--dir", d, "check")
+    case("exceptions: enforcing, an archived handoff relabelled 'prepared' against its log still fails (Codex on #85)",
+         rc == 1 and "but last log line says" in out, out)
+    af.write_text(body, encoding="utf-8")
+    af.rename(hf)
     rc, fpo, _ = run(LEDGER, "--dir", d, "fingerprint", "DEC-001")
     case("exceptions: with a manifest, `fingerprint` reads the same trusted ledger as the check (Codex on #85)",
          rc == 0 and fpo.startswith("- Fingerprint: DEC-001 @"), fpo)

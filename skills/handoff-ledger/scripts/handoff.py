@@ -1539,14 +1539,9 @@ def cmd_check(a):
             ids[meta.get("id")] = p.name
         total += [f"{p.name}: {x}" for x in problems]
     if exceptions_manifest(a.dir) is not None:   # archiving a handoff must not take it out of enforcement (Codex on #85)
-        for p in archived_handoffs(a.dir):
-            text = p.read_text(encoding="utf-8")
-            try:
-                meta = parse_text(text, p.stem)[0]
-            except Refused as e:
-                total.append(f"{p.relative_to(a.dir).as_posix()}: {e}")
-                continue
-            total += [f"{p.relative_to(a.dir).as_posix()}: {x}" for x in fingerprint_warnings(text, meta, a.dir)]
+        for p in archived_handoffs(a.dir):   # every per-file rule, so status must agree with the log (Codex on #85)
+            problems, meta, _ = problems_in(p.read_text(encoding="utf-8"), p.stem, a.dir / "outputs")
+            total += [f"{p.relative_to(a.dir).as_posix()}: {x}" for x in problems]
     if (a.dir / LOCK).exists():
         total.append(f"{LOCK} exists: an update is running or was interrupted")
     warnings = [x for x in total if ": warning: " in x]
