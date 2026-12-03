@@ -848,23 +848,16 @@ def fingerprint_findings(text, meta, d, scoped=True, path=None):
 
 ATX_RE = re.compile(r"^ {0,3}#{1,6}(?:[^\S\n]+(.*?))?(?:[^\S\n]+#+)?[^\S\n]*$")
 SETEXT_RE = re.compile(r"^ {0,3}(?:=+|-+)[^\S\n]*$")
-FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
-
-
 def authorized_headings(text):
-    """Every line a Markdown reader takes for a heading reading "Authorized" (any level, ATX with or
-    without closing hashes, setext, any case, Unicode spacing), outside code fences, as written.
-    Codex on #85 found variants one by one (NBSP, `## Authorized ##`); this reads headings as Markdown does."""
+    """Every line a Markdown reader could take for a heading reading "Authorized" (any level, ATX with
+    or without closing hashes, setext, any case, Unicode spacing), as written. Code fences are *not*
+    skipped: parse_text, the digest and the history check don't skip them either, so a fence could
+    otherwise hide the reviewed section from one reader and not the other (Codex on #85). A quoted
+    example heading inside a fence therefore counts too; quote it as text instead."""
     import unicodedata
     norm = lambda t: " ".join(unicodedata.normalize("NFKC", t or "").split()).casefold()
-    lines, out, fence = text.split("\n"), [], None
+    lines, out = text.split("\n"), []
     for i, line in enumerate(lines):
-        f = FENCE_RE.match(line)
-        if f:
-            fence = None if fence and f.group(1)[0] == fence[0] and len(f.group(1)) >= len(fence) else (fence or f.group(1))
-            continue
-        if fence:
-            continue
         m = ATX_RE.match(line)
         if m and norm(m.group(1)) == "authorized":
             out.append(line)

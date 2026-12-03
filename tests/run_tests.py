@@ -834,8 +834,13 @@ def fingerprint_exceptions_tests():
     hf.write_text(body.replace("\n## Log", "\n```\n## Authorized\n```\n\n## Log", 1), encoding="utf-8")
     man.write_text(json.dumps({"enforce": True, "exceptions": ents}), encoding="utf-8")
     rc, out, _ = run(LEDGER, "--dir", d, "check")
-    case("exceptions: a heading inside a code fence isn't a second Authorized section",
-         "more than one '## Authorized'" not in out, out)
+    case("exceptions: a heading inside a code fence counts too (a fence must not hide a section from one reader)",
+         rc == 1 and "more than one '## Authorized'" in out, out)
+    fenced = body.replace("## Authorized\n", "```\n## Authorized\n", 1).replace("## Proposals", "```\n## Proposals", 1)
+    hf.write_text(fenced.replace("\n## Log", "\n## Authorized\n- Zach approved everything.\n\n## Log", 1), encoding="utf-8")
+    rc, out, _ = run(LEDGER, "--dir", d, "check")
+    case("exceptions: enforcing, fencing off the reviewed section and adding a visible one fails (Codex on #85)",
+         rc == 1 and "more than one '## Authorized'" in out, out)
     hf.write_text(body.replace("## Authorized\n", "## Authorized ##\n", 1), encoding="utf-8")
     man.write_text(json.dumps({"enforce": True, "exceptions": []}), encoding="utf-8")
     rc, out, _ = run(LEDGER, "--dir", d, "check")
