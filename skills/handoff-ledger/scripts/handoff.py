@@ -965,6 +965,28 @@ def non_ascii_headings(text):
     return out
 
 
+# HTML element names: a tag with one of these names, any attributes, a closing tag, a comment or a processing
+# instruction is markup a raw-HTML renderer acts on (Codex security on #85)
+HTML_ELEMENTS = set("""a abbr acronym address applet area article aside audio b base basefont bdi bdo bgsound big blink blockquote body br
+button canvas caption center cite code col colgroup data datalist dd del details dfn dialog dir div dl dt em embed fieldset figcaption
+figure font footer form frame frameset h1 h2 h3 h4 h5 h6 head header hgroup hr html i iframe image img input ins isindex kbd keygen
+label legend li link listing main map mark marquee math menu menuitem meta meter multicol nav nextid nobr noembed noframes noscript
+object ol optgroup option output p param picture plaintext portal pre progress q rb rp rt rtc ruby s samp script search section select
+slot small source spacer span strike strong style sub summary sup svg table tbody td template textarea tfoot th thead time title tr
+track tt u ul var video wbr xmp""".split())
+AUTOLINK = re.compile(r"<[A-Za-z][A-Za-z0-9+.-]{1,31}:[^\s<>]*>|<[^\s<>@]+@[^\s<>]+>")
+TAG = re.compile(r"<[A-Za-z!?/][^<>\n]*>?")
+def raw_html(text):
+    """Tags a raw-HTML renderer would act on: anything but a bare lowercase <placeholder> that isn't an HTML element
+    name, and Markdown autolinks. So `<id>` and `<cwd-slug>` pass; `<style>`, `<span hidden>`, `</x>`, `<!--` don't."""
+    out = []
+    for t in TAG.findall(AUTOLINK.sub("", text)):
+        m = re.fullmatch(r"<([a-z][a-z0-9-]*)>", t)
+        if not (m and m.group(1) not in HTML_ELEMENTS):
+            out.append(t)
+    return out
+
+
 def fingerprint_warnings(text, meta, d):
     """DEC-214: warnings until the owner turns enforcement on in governance/fingerprint-exceptions.json
     ("enforce": true, the last stage, DEC-20261203-CGNZ); then problems, which fail `check` and refuse `set`.
@@ -1013,6 +1035,11 @@ def fingerprint_warnings(text, meta, d):
             # prepared handoff exempt as a draft, or a citation (Codex security on #85)
             out.append("the Authorized section contains a link reference definition ([label]: ...), which isn't shown "
                        "to a reader; write links inline")
+    if canon(meta.get("status")) not in FINAL and raw_html(authorized_section_body_text(text)):
+        # anywhere in a live handoff: a <style> in Task can hide Authorized's lines from a reader whose renderer keeps
+        # raw HTML (Codex security on #85). Finished handoffs aren't acted on; reopening one brings it back under this.
+        out.append(f"the handoff contains raw HTML ({', '.join(sorted(set(raw_html(authorized_section_body_text(text))))[:3])}), "
+                   "which can hide text from a reader; write plain Markdown (placeholders as <name> or {name})")
     if re.search(r"<h[1-6][\s>/]", authorized_section_body_text(text), re.I):   # HTML headings can't be read reliably
         out.append("the handoff contains an HTML heading (<h1>-<h6>); write headings in Markdown")   # without a full parser (Codex on #85)
     for line, t in rendered_headings(text):   # markup can't be read reliably without a full HTML parser (Codex on #85)

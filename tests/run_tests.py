@@ -977,6 +977,12 @@ def fingerprint_exceptions_tests():
         rc, out, _ = run(LEDGER, "--dir", d, "check")
         case(f"exceptions: enforcing, {hide.splitlines()[0]!r} (a link title, image or spaced target) in Authorized fails (Codex on #85)",
              rc == 1 and "write links as [text](url) on one line" in out, out)
+    for extra, bad in (("<style>h2 + ul li:nth-child(n+2){display:none}</style>", True), ("<span hidden>x</span>", True),
+                       ("<!-- note -->", True), ("Use <id> and <cwd-slug>, see <https://example.com>.", False)):
+        hf.write_text(body.replace("## Authorized\n", f"{extra}\n\n## Authorized\n", 1), encoding="utf-8")
+        rc, out, _ = run(LEDGER, "--dir", d, "check")
+        case(f"exceptions: enforcing, {extra[:30]!r} outside Authorized in a live handoff {'fails' if bad else 'is fine'} (Codex security on #85)",
+             (rc == 1 and "contains raw HTML" in out) if bad else "contains raw HTML" not in out, out)
     hf.write_text(body.replace("## Authorized\n", "## Authorized\n- Decision: DEC-001, see [the thread](https://example.com/t).\n", 1), encoding="utf-8")
     rc, out, _ = run(LEDGER, "--dir", d, "check")
     case("exceptions: a plain one-line [text](url) link in Authorized is fine", "write links as" not in out, out)
