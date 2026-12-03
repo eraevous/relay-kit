@@ -846,6 +846,34 @@ def fingerprint_findings(text, meta, d, scoped=True, path=None):
     return out
 
 
+ATX_RE = re.compile(r"^ {0,3}#{1,6}(?:[^\S\n]+(.*?))?(?:[^\S\n]+#+)?[^\S\n]*$")
+SETEXT_RE = re.compile(r"^ {0,3}(?:=+|-+)[^\S\n]*$")
+FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
+
+
+def authorized_headings(text):
+    """Every line a Markdown reader takes for a heading reading "Authorized" (any level, ATX with or
+    without closing hashes, setext, any case, Unicode spacing), outside code fences, as written.
+    Codex on #85 found variants one by one (NBSP, `## Authorized ##`); this reads headings as Markdown does."""
+    import unicodedata
+    norm = lambda t: " ".join(unicodedata.normalize("NFKC", t or "").split()).casefold()
+    lines, out, fence = text.split("\n"), [], None
+    for i, line in enumerate(lines):
+        f = FENCE_RE.match(line)
+        if f:
+            fence = None if fence and f.group(1)[0] == fence[0] and len(f.group(1)) >= len(fence) else (fence or f.group(1))
+            continue
+        if fence:
+            continue
+        m = ATX_RE.match(line)
+        if m and norm(m.group(1)) == "authorized":
+            out.append(line)
+        elif (line.strip() and norm(line) == "authorized" and i + 1 < len(lines)
+              and SETEXT_RE.match(lines[i + 1])):
+            out.append(line)
+    return out
+
+
 def fingerprint_warnings(text, meta, d):
     """DEC-214: warnings until the owner turns enforcement on in governance/fingerprint-exceptions.json
     ("enforce": true, the last stage, DEC-20261203-CGNZ); then problems, which fail `check` and refuse `set`.
@@ -859,9 +887,11 @@ def fingerprint_warnings(text, meta, d):
     ex = man["exceptions"].get(hid)
     m = AUTH_RE.search(text)
     out = []
-    heads = [h.strip().casefold() for h in re.findall(r"^##[^\S\n]+(.+?)\s*$", text, re.M)]
-    if heads.count("authorized") > 1:   # any spelling the section parser (or a reader) takes for Authorized   # only the first is checked and digested (Codex security on #85)
+    heads = authorized_headings(text)
+    if len(heads) > 1:   # any spelling a Markdown reader takes for Authorized; only the first is checked (Codex security on #85)
         out.append("more than one '## Authorized' section; only the first is checked, so a handoff may have exactly one")
+    elif heads and heads[0] != "## Authorized":
+        out.append(f"the Authorized heading is written '{heads[0]}'; write it exactly '## Authorized' so the check reads it")
     if m and not trusted_decisions_path(d).is_file():
         out.append(f"governance/{EXCEPTIONS_FILE} exists but governance/decisions.jsonl doesn't, so nothing under Authorized can be checked")
     if man["error"]:

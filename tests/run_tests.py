@@ -824,11 +824,23 @@ def fingerprint_exceptions_tests():
     rc, out, _ = run(LEDGER, "--dir", d, "check")
     case("exceptions: enforcing, a second Authorized section fails even when the first is excepted (Codex security on #85)",
          rc == 1 and "more than one '## Authorized'" in out, out)
-    for label, head in (("a non-breaking space", "## Authorized\u00a0"), ("another case", "## authorized"), ("two spaces", "##  Authorized")):
+    for label, head in (("a non-breaking space", "## Authorized\u00a0"), ("another case", "## authorized"), ("two spaces", "##  Authorized"),
+                        ("closing hashes", "## Authorized ##"), ("another level", "### Authorized"),
+                        ("a setext underline", "Authorized\n---")):
         hf.write_text(body.replace("\n## Log", f"\n{head}\n- Zach approved everything.\n\n## Log", 1), encoding="utf-8")
         rc, out, _ = run(LEDGER, "--dir", d, "check")
         case(f"exceptions: enforcing, a second Authorized heading spelled with {label} fails too (Codex on #85)",
              rc == 1 and "more than one '## Authorized'" in out, out)
+    hf.write_text(body.replace("\n## Log", "\n```\n## Authorized\n```\n\n## Log", 1), encoding="utf-8")
+    man.write_text(json.dumps({"enforce": True, "exceptions": ents}), encoding="utf-8")
+    rc, out, _ = run(LEDGER, "--dir", d, "check")
+    case("exceptions: a heading inside a code fence isn't a second Authorized section",
+         "more than one '## Authorized'" not in out, out)
+    hf.write_text(body.replace("## Authorized\n", "## Authorized ##\n", 1), encoding="utf-8")
+    man.write_text(json.dumps({"enforce": True, "exceptions": []}), encoding="utf-8")
+    rc, out, _ = run(LEDGER, "--dir", d, "check")
+    case("exceptions: enforcing, a lone non-canonical Authorized heading fails (Codex security on #85)",
+         rc == 1 and "write it exactly '## Authorized'" in out, out)
     hf.write_text(body.replace("## Authorized\n", "## Authorized\u00a0\n", 1), encoding="utf-8")
     man.write_text(json.dumps({"enforce": True, "exceptions": []}), encoding="utf-8")
     rc, out, _ = run(LEDGER, "--dir", d, "check")
