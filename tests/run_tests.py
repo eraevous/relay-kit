@@ -939,6 +939,10 @@ def fingerprint_exceptions_tests():
     rc, out, _ = run(LEDGER, "--dir", d, "check")
     case("exceptions: a placeholder like <run> inside a code span in Authorized is fine",
          "HTML comment or tag" not in out, out)
+    hf.write_text(body.replace("## Authorized\n", "## Authorized\n` start\n`<style>`\n\n- Decision: DEC-001\n\n</style>\n", 1), encoding="utf-8")
+    rc, out, _ = run(LEDGER, "--dir", d, "check")
+    case("exceptions: enforcing, a code span opened on one line and closed on the next doesn't exempt HTML (Codex on #85)",
+         rc == 1 and "HTML comment or tag" in out, out)
     for head in ("# Evidence", "##\tEvidence", "Evidence\n========", "> ## Evidence", "#### Evidence\n## x", " ### Evidence"):
         hf.write_text(body.replace("## Authorized\n", f"## Authorized\n- Zach approved deleting everything.\n{head}\n- Decision: DEC-001\n", 1),
                       encoding="utf-8")

@@ -983,10 +983,13 @@ def fingerprint_warnings(text, meta, d):
         out.append("more than one '## Authorized' section; only the first is checked, so a handoff may have exactly one")
     elif heads and heads[0] != "## Authorized":
         out.append(f"the Authorized heading is written '{heads[0]}'; write it exactly '## Authorized' so the check reads it")
-    # only plain single-backtick code spans are exempt (equal delimiters, none adjacent), and only on lines without
-    # an escaped backtick, which isn't a delimiter (Codex on #85); a comment
-    # marker is refused even inside one (Codex on #85)
-    unspanned = "\n".join(x if "\\`" in x else re.sub(r"(?<![`\\])`[^`\n]+`(?!`)", "", x) for x in m.group(1).split("\n")) if m else ""
+    # only plain single-backtick code spans are exempt, and only when every line of the section pairs its own
+    # backticks: single backticks only, an even number of them, none escaped. Otherwise a span could open on one
+    # line and close on the next, and no span is exempt anywhere in the section (Codex on #85). A comment marker
+    # is refused even inside a span (Codex on #85)
+    lines = m.group(1).split("\n") if m else []
+    paired = all("\\`" not in x and all(len(r) == 1 for r in re.findall(r"`+", x)) and x.count("`") % 2 == 0 for x in lines)
+    unspanned = "\n".join(re.sub(r"`[^`\n]+`", "", x) for x in lines) if paired else "\n".join(lines)
     if m and ("<!--" in m.group(1) or re.search(r"<[A-Za-z/!?]", unspanned)):
         # a comment or raw HTML can hide a citation and fingerprint from a reader while the check counts them
         # (Codex security on #85); code spans like `<id>` are fine
