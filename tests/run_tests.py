@@ -910,6 +910,17 @@ def fingerprint_exceptions_tests():
          rc == 1 and "but last log line says" in out, out)
     af.write_text(body, encoding="utf-8")
     af.rename(hf)
+    prep = re.sub(r"^status: .*$", "status: prepared", FIXTURE.read_text(encoding="utf-8"), count=1, flags=re.M)
+    hf.write_text(prep, encoding="utf-8")   # the fixture is prepared, Authorized filled in, no decision cited
+    man.write_text(json.dumps({"enforce": True, "exceptions": []}), encoding="utf-8")
+    rc, out, _ = run(LEDGER, "--dir", d, "check")
+    case("exceptions: enforcing, a filled-in prepared handoff citing no decision fails (Codex security on #85)",
+         rc == 1 and "cites no decision" in out, out)
+    hf.write_text(prep.replace("## Authorized\n", "## Authorized\n- TODO: not authorized yet\n", 1), encoding="utf-8")
+    rc, out, _ = run(LEDGER, "--dir", d, "check")
+    case("exceptions: enforcing, a prepared draft with a TODO under Authorized isn't held to it yet",
+         "cites no decision" not in out, out)
+    hf.write_text(body, encoding="utf-8")
     alone = TMP / "fp-standalone" / "skills" / "handoff-ledger" / "scripts"
     alone.mkdir(parents=True, exist_ok=True)
     shutil.copy(LEDGER, alone / "handoff.py")
