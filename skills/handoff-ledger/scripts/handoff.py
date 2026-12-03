@@ -1733,7 +1733,7 @@ def cmd_check(a):
                     # a handoff renamed out of the HO-*.md pattern would drop out of every check above; --base catches
                     # it, but it's optional, so a file that still reads as a handoff is a problem here (Codex on #85)
                     try:
-                        head = q.read_bytes()[:4096].decode("utf-8", "replace")
+                        head = q.read_bytes().decode("utf-8", "replace")   # the whole file: padding could push id: past any cutoff (Codex on #85)
                     except OSError:
                         continue
                     # any id line that names a handoff counts, quoted or with a trailing comment as parse_text allows

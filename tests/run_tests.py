@@ -810,6 +810,10 @@ def fingerprint_exceptions_tests():
     rc, out, _ = run(LEDGER, "--dir", d, "check")
     case("exceptions: enforcing, a renamed handoff whose id line has a comment is still caught (Codex on #85)",
          rc == 1 and "erased-history.md: holds handoff" in out, out)
+    (d / "erased-history.md").write_text(body.replace("---\n", "---\n" + "\n" * 5000, 1), encoding="utf-8")
+    rc, out, _ = run(LEDGER, "--dir", d, "check")
+    case("exceptions: enforcing, a renamed handoff with its id padded past 4 KB is still caught (Codex on #85)",
+         rc == 1 and "erased-history.md: holds handoff" in out, out)
     (d / "erased-history.md").write_text(body, encoding="utf-8")
     (d / "erased-history.md").rename(hf)
     other = ents[0] | {"id": "HO-20261028-999"}
