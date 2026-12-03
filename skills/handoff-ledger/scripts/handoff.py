@@ -847,6 +847,8 @@ def fingerprint_findings(text, meta, d, scoped=True, path=None):
 
 
 ATX_RE = re.compile(r"^ {0,3}#{1,6}(?:[^\S\n]+(.*?))?(?:[^\S\n]+#+)?[^\S\n]*$")
+CONTAINER_RE = re.compile(r"^(?:[^\S\n]*(?:>|[-*+]|\d{1,9}[.)])(?=[^\S\n]|$|>))*[^\S\n]*")   # nested quote/list markers
+HTML_H_RE = re.compile(r"<h[1-6]\b[^>]*>(.*?)</h[1-6]\s*>", re.I | re.S)
 SETEXT_RE = re.compile(r"^ {0,3}(?:=+|-+)[^\S\n]*$")
 def authorized_headings(text):
     """Every line a Markdown reader could take for a heading reading "Authorized" (any level, ATX with
@@ -857,12 +859,13 @@ def authorized_headings(text):
     import unicodedata
     norm = lambda t: " ".join(unicodedata.normalize("NFKC", t or "").split()).casefold()
     lines, out = text.split("\n"), []
-    for i, line in enumerate(lines):
-        m = ATX_RE.match(line)
-        if m and norm(m.group(1)) == "authorized":
+    bare = [CONTAINER_RE.sub("", x) for x in lines]   # list items and block quotes render headings too (Codex security on #85)
+    for i, (line, b) in enumerate(zip(lines, bare)):
+        m = ATX_RE.match(b)
+        if (m and norm(m.group(1)) == "authorized") or any(norm(h) == "authorized" for h in HTML_H_RE.findall(line)):
             out.append(line)
-        elif (line.strip() and norm(line) == "authorized" and i + 1 < len(lines)
-              and SETEXT_RE.match(lines[i + 1])):
+        elif (b.strip() and norm(b) == "authorized" and i + 1 < len(lines)
+              and SETEXT_RE.match(bare[i + 1])):
             out.append(line)
     return out
 
