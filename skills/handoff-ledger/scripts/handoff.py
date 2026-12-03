@@ -625,7 +625,8 @@ def problems_in(text, stem, outputs_dir):
 DEC_ID = r"DEC-(?:\d{8}-[0-9A-HJKMNP-TV-Z]{4}|\d{3,})"
 DEC_RE = re.compile(r"\bDEC-(\d{8}-[0-9A-HJKMNP-TV-Z]{4}\b|\d{3,}\b(?!-\w))")
 FP_RE = re.compile(rf"^- Fingerprint: ({DEC_ID}) @ ([0-9a-f]{{7,40}}|uncommitted) sha256:([0-9a-f]{{12,64}})[ \t]*$", re.M)
-AUTH_RE = re.compile(r"^## Authorized[ \t]*\n(.*?)(?=^## |\Z)", re.S | re.M)
+# Trailing whitespace on the heading is any but a newline (U+00A0 too), as parse_text reads headings (Codex on #85)
+AUTH_RE = re.compile(r"^## Authorized[^\S\n]*\n(.*?)(?=^## |\Z)", re.S | re.M)
 _LEDGER_CACHE = {}
 
 
@@ -858,7 +859,8 @@ def fingerprint_warnings(text, meta, d):
     ex = man["exceptions"].get(hid)
     m = AUTH_RE.search(text)
     out = []
-    if len(re.findall(r"^## Authorized[ \t]*$", text, re.M)) > 1:   # only the first is checked and digested (Codex security on #85)
+    heads = [h.strip().casefold() for h in re.findall(r"^##[^\S\n]+(.+?)\s*$", text, re.M)]
+    if heads.count("authorized") > 1:   # any spelling the section parser (or a reader) takes for Authorized   # only the first is checked and digested (Codex security on #85)
         out.append("more than one '## Authorized' section; only the first is checked, so a handoff may have exactly one")
     if m and not trusted_decisions_path(d).is_file():
         out.append(f"governance/{EXCEPTIONS_FILE} exists but governance/decisions.jsonl doesn't, so nothing under Authorized can be checked")
