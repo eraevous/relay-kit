@@ -666,6 +666,11 @@ def line_commit(path, n):
     r = subprocess.run(["git", "-C", str(path.parent), "blame", "--porcelain", "-L", f"{n},{n}", "--", path.name],
                        capture_output=True, text=True, encoding="utf-8", timeout=60)
     sha = r.stdout.split(" ", 1)[0] if r.returncode == 0 else ""
+    if "\nboundary\n" in r.stdout:   # a shallow clone's graft looks like the line's author commit; it isn't
+        sh = subprocess.run(["git", "-C", str(path.parent), "rev-parse", "--is-shallow-repository"],
+                            capture_output=True, text=True, encoding="utf-8", timeout=60)
+        if sh.stdout.strip() == "true":
+            return "uncommitted"
     return sha[:12] if re.fullmatch(r"[0-9a-f]{40}", sha) and set(sha) != {"0"} else "uncommitted"
 
 
@@ -741,9 +746,43 @@ def add_fingerprints(text, d):
     return text[:end] + "\n" + "\n".join(new) + text[end:]
 
 
-def fingerprint_warnings(text, meta, d):
-    """Warnings only (DEC-214 stage 1): a fingerprint that doesn't match, a cited decision that
-    isn't adopted, and (for handoffs created after fingerprint_since) a missing fingerprint."""
+EXCEPTIONS_FILE = "fingerprint-exceptions.json"   # in <records>/governance/, never in the handoffs folder (DEC-20261203-CGNZ)
+_EXCEPTED = []   # "<id>: <key>" for each finding an exception accepted in this run; `check` reports the count
+
+
+def exceptions_manifest(d):
+    """The reviewed exception list and the enforcement switch, or None when there is none.
+
+    It lives at <records>/governance/fingerprint-exceptions.json, a fixed place outside the handoffs
+    folder, so a records-only change (handoffs/, which may merge without the owner) can neither add an
+    exception nor turn enforcement off. Shape:
+        {"enforce": false,
+         "exceptions": [{"id": "HO-...", "authorized_sha256": "<12 hex>", "accepts": ["no-decision"], "reason": "..."}]}
+    A present manifest also ends the date scoping (created/moved after fingerprint_since): a writer
+    controls those dates, so a backdated handoff could otherwise skip the check (Kate on HO-RK-20261203-TBDM).
+    An unreadable manifest is treated as enforcing with no exceptions, so breaking it can't switch the check off."""
+    f = d.parent / "governance" / EXCEPTIONS_FILE
+    if not f.is_file():
+        return None
+    try:
+        m = json.loads(f.read_text(encoding="utf-8"))
+        ex = {e["id"]: e for e in m.get("exceptions", [])}
+        return {"enforce": m.get("enforce") is True, "exceptions": ex, "error": None}
+    except (ValueError, KeyError, TypeError, AttributeError) as e:
+        return {"enforce": True, "exceptions": {}, "error": f"{type(e).__name__}: {e}"}
+
+
+def authorized_digest(body):
+    """What an exception is bound to: the Authorized section without its fingerprint lines (the tool
+    appends those, and each is checked on its own), trailing spaces and blank lines. First 12 hex."""
+    lines = [x.rstrip() for x in FP_RE.sub("", body).split("\n")]
+    return hashlib.sha256("\n".join(x for x in lines if x).encode("utf-8")).hexdigest()[:12]
+
+
+def fingerprint_findings(text, meta, d, scoped=True):
+    """[(key, message)] for one handoff's Authorized section. Keys are stable ("no-decision",
+    "missing-fp:DEC-001") so an exception can name exactly what it accepts. scoped=False drops the
+    fingerprint_since date scoping (used when a manifest is present)."""
     path = decisions_path(d)
     m = AUTH_RE.search(text)
     if not path or not m:
@@ -753,13 +792,13 @@ def fingerprint_warnings(text, meta, d):
         entries = idx.get(dec, [])
         hit = [i for i, e in enumerate(entries) if e[1].startswith(digest)]
         if not hit:
-            out.append(f"warning: the fingerprint for {dec} matches no line of it in the decision ledger "
-                       "(the line changed, or the fingerprint was mistyped); re-read the decision and re-cite it")
+            out.append((f"fp-mismatch:{dec}", f"the fingerprint for {dec} matches no line of it in the decision ledger "
+                        "(the line changed, or the fingerprint was mistyped); re-read the decision and re-cite it"))
         elif hit[-1] != len(entries) - 1:
-            out.append(f"warning: {dec} has a newer line than the one fingerprinted (now '{entries[-1][2]}'); "
-                       "re-read it and check this handoff still holds")
+            out.append((f"fp-stale:{dec}", f"{dec} has a newer line than the one fingerprinted (now '{entries[-1][2]}'); "
+                        "re-read it and check this handoff still holds"))
     cited = cited_decisions(body)
-    since = parse_utc(ledger_setting(d, "fingerprint_since") or "")
+    since = parse_utc(ledger_setting(d, "fingerprint_since") or "") if scoped else None
     created = parse_utc(meta.get("created", ""))
     # DEC-214 item 4: warnings about what a handoff cites apply to handoffs created or moved after the
     # change shipped (fingerprint_since), never to old, append-only ones. No fingerprint_since: all.
@@ -768,29 +807,83 @@ def fingerprint_warnings(text, meta, d):
     for dec in cited if in_scope else []:
         entries = idx.get(dec)
         if not entries:
-            out.append(f"warning: Authorized cites {dec}, which isn't in the decision ledger")
+            out.append((f"not-in-ledger:{dec}", f"Authorized cites {dec}, which isn't in the decision ledger"))
         elif entries[-1][2] != "adopted":
-            out.append(f"warning: Authorized cites {dec}, whose status is '{entries[-1][2]}', not adopted")
+            out.append((f"not-adopted:{dec}", f"Authorized cites {dec}, whose status is '{entries[-1][2]}', not adopted"))
     # only while the work is live: a finished handoff acted on what stood when it ran
     gone = withdrawn(path) if cited and in_scope and canon(meta.get("status")) not in FINAL else {}
     if gone is None:
-        out.append("warning: the decision lifecycle check couldn't run (tools/lifecycle.py failed), so a superseded "
-                   "or revoked decision wouldn't be flagged; run `python3 tools/check_ledgers.py` to see why")
+        out.append(("lifecycle-failed", "the decision lifecycle check couldn't run (tools/lifecycle.py failed), so a superseded "
+                    "or revoked decision wouldn't be flagged; run `python3 tools/check_ledgers.py` to see why"))
     for dec in cited:
         if gone and dec in gone:
             how, by = gone[dec]
-            out.append(f"warning: Authorized cites {dec}, which is {how} by {', '.join(by)}; "
-                       f"re-read {by[-1]} and cite it if it still authorizes this work")
-    if since and created and created >= since and canon(meta.get("status")) not in ("prepared", "canceled"):
+            out.append((f"withdrawn:{dec}", f"Authorized cites {dec}, which is {how} by {', '.join(by)}; "
+                        f"re-read {by[-1]} and cite it if it still authorizes this work"))
+    if (not since or (created and created >= since)) and canon(meta.get("status")) not in ("prepared", "canceled"):
         have = {f[0] for f in FP_RE.findall(body)}
         missing = [dec for dec in cited if dec not in have and idx.get(dec)]
         if missing:
-            out.append("warning: no fingerprint for " + ", ".join(missing) + "; the next `set` adds it, "
-                       f"or run `handoff.py fingerprint {missing[0]}` and paste the line under Authorized")
+            out.append((f"missing-fp:{','.join(missing)}", "no fingerprint for " + ", ".join(missing) + "; the next `set` adds it, "
+                        f"or run `handoff.py fingerprint {missing[0]}` and paste the line under Authorized"))
         if not cited:
-            out.append("warning: Authorized cites no decision (DEC-NNN), so a reader can't check it against the ledger; "
-                       "record Zach's words as a decision and cite it")
+            out.append(("no-decision", "Authorized cites no decision (DEC-NNN), so a reader can't check it against the ledger; "
+                        "record Zach's words as a decision and cite it"))
     return out
+
+
+def fingerprint_warnings(text, meta, d):
+    """DEC-214: warnings until the owner turns enforcement on in governance/fingerprint-exceptions.json
+    ("enforce": true, the last stage, DEC-20261203-CGNZ); then problems, which fail `check` and refuse `set`.
+    A finding the manifest's reviewed exception for this handoff accepts is counted, not reported,
+    and only while the handoff's Authorized section still has the digest that was reviewed."""
+    man = exceptions_manifest(d)
+    if man is None:
+        return ["warning: " + msg for _, msg in fingerprint_findings(text, meta, d)]
+    found = fingerprint_findings(text, meta, d, scoped=False)
+    hid = meta.get("id", "")
+    ex = man["exceptions"].get(hid)
+    m = AUTH_RE.search(text)
+    out = []
+    if man["error"]:
+        out.append(f"governance/{EXCEPTIONS_FILE} can't be read ({man['error']}), so no exception applies")
+    if ex and found:
+        if m and ex.get("authorized_sha256") == authorized_digest(m.group(1)):
+            accepted = set(ex.get("accepts", []))
+            _EXCEPTED.extend(f"{hid}: {k}" for k, _ in found if k in accepted)
+            found = [(k, msg) for k, msg in found if k not in accepted]
+        else:
+            out.append(f"the exception for {hid} in governance/{EXCEPTIONS_FILE} was reviewed against a different "
+                       "Authorized section (it changed since), so it no longer applies; cite an adopted decision, "
+                       "or ask the owner to review the exception again")
+    out += [msg for _, msg in found]
+    prefix = "fingerprint (enforced): " if man["enforce"] else "warning: "
+    return [prefix + x for x in out]
+
+
+def exception_entries(d, final_only=True):
+    """Candidate exceptions for every handoff with fingerprint findings (date scoping off), for an
+    owner-reviewed governance/fingerprint-exceptions.json. Live handoffs are left out unless asked:
+    an exception for live work is a decision for the owner, not cleanup (Kate on HO-RK-20261203-TBDM)."""
+    out = []
+    for p in sorted(d.glob("HO-*.md")):
+        text = p.read_text(encoding="utf-8")
+        try:
+            meta = parse_text(text, p.stem)[0]
+        except Refused:
+            continue
+        found = fingerprint_findings(text, meta, d, scoped=False)
+        m = AUTH_RE.search(text)
+        if not found or not m or (final_only and canon(meta.get("status")) not in FINAL):
+            continue
+        out.append({"id": meta.get("id", p.stem), "status": meta.get("status"),
+                    "authorized_sha256": authorized_digest(m.group(1)),
+                    "accepts": sorted({k for k, _ in found}), "reason": ""})
+    return out
+
+
+def cmd_exceptions(a):
+    print(json.dumps({"enforce": False, "exceptions": exception_entries(a.dir, not a.include_live)}, indent=1))
 
 
 def cmd_fingerprint(a):
@@ -1375,7 +1468,9 @@ def cmd_check(a):
         print("WARNING", shown(w.replace(": warning: ", ": ", 1)))
     for t in total:
         print("PROBLEM", shown(t))
-    print(f"{len(files)} handoff(s), {len(total)} problem(s)" + (f", {len(warnings)} warning(s)" if warnings else ""))
+    print(f"{len(files)} handoff(s), {len(total)} problem(s)" + (f", {len(warnings)} warning(s)" if warnings else "")
+          + (f", {len(_EXCEPTED)} fingerprint finding(s) excepted by governance/{EXCEPTIONS_FILE} (accepted, not verified)"
+             if _EXCEPTED else ""))
     sys.exit(1 if total else 0)
 
 
@@ -1423,6 +1518,9 @@ def main():
     l.add_argument("--status", choices=STATES + sorted(OLD_NAMES), help="@2 names match their @3 equivalents")
     f = sub.add_parser("fingerprint", help="print the fingerprint line for decisions (DEC-214), to paste under ## Authorized")
     f.add_argument("ids", nargs="+", metavar="DEC-NNN")
+    x = sub.add_parser("exceptions", help="print candidate fingerprint exceptions (finished handoffs) for the owner to review "
+                                          "into governance/fingerprint-exceptions.json")
+    x.add_argument("--include-live", action="store_true", help="also list live handoffs (each is a call for the owner)")
     c = sub.add_parser("check")
     c.add_argument("--base", help="git revision: also check no handoff was removed or had its header or earlier log lines changed")
     a = ap.parse_args()
@@ -1433,7 +1531,8 @@ def main():
         for n_ in (where, note):
             if n_:
                 print(f"note: {n_}", file=sys.stderr)
-        {"new": cmd_new, "set": cmd_set, "note": cmd_set, "list": cmd_list, "check": cmd_check, "fingerprint": cmd_fingerprint}[a.cmd](a)
+        {"new": cmd_new, "set": cmd_set, "note": cmd_set, "list": cmd_list, "check": cmd_check, "fingerprint": cmd_fingerprint,
+         "exceptions": cmd_exceptions}[a.cmd](a)
     except Refused as e:
         sys.exit(shown(f"refused: {e}"))
 

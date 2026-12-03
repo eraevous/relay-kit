@@ -748,6 +748,78 @@ def fingerprint_lifecycle_tests():
          rc == 0 and "DEC-002, whose status is 'proposed'" in out, out)
 
 
+def fingerprint_exceptions_tests():
+    """HO-RK-20261203-TBDM (DEC-214's last stage, DEC-20261203-CGNZ): an owner-reviewed exception list in
+    governance/ accepts named findings for one handoff while its Authorized section is unchanged;
+    "enforce" turns the rest into failures. Kate's review: dates a writer controls can't exempt a handoff."""
+    root = TMP / "fp-exc"
+    d = root / "handoffs"
+    (d / "outputs").mkdir(parents=True)
+    gov = root / "governance"
+    gov.mkdir()
+    (gov / "decisions.jsonl").write_text('{"id": "DEC-001", "status": "adopted", "decision": "ship it"}\n', encoding="utf-8")
+    (d / ".ledger.json").write_text('{"owner": "sam", "fingerprint_since": "2026-11-16T05:00Z"}', encoding="utf-8")
+    g = lambda *a: subprocess.run(["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@t", *a], capture_output=True, text=True)
+    g("init", "-q"); g("add", "-A"); g("commit", "-qm", "ledger")
+    (d / FIXTURE.name).write_text(FIXTURE.read_text(encoding="utf-8"), encoding="utf-8")   # created 2026-10-28, cites nothing
+    setstate(d, "sent", "claude:relay-kit", "test", )
+    hf = d / FIXTURE.name
+    # its Log now has a move after fingerprint_since only if the clock says so; pin it before, as a backdated writer would
+    hf.write_text(re.sub(r"^- \d{4}-\d\d-\d\dT[\d:]+Z \|", "- 2026-10-28T14:05Z |", hf.read_text(encoding="utf-8"), flags=re.M), encoding="utf-8")
+    rc, out, _ = run(LEDGER, "--dir", d, "check")
+    case("exceptions: without a manifest, a handoff dated before fingerprint_since isn't warned about (unchanged)",
+         rc == 0 and "cites no decision" not in out, out)
+    man = gov / "fingerprint-exceptions.json"
+    man.write_text('{"enforce": false, "exceptions": []}', encoding="utf-8")
+    rc, out, _ = run(LEDGER, "--dir", d, "check")
+    case("exceptions: with a manifest, its dates no longer exempt it (a backdated handoff still warns)",
+         rc == 0 and "cites no decision" in out, out)
+    rc, out, _ = run(LEDGER, "--dir", d, "exceptions")
+    case("exceptions: the generator leaves a live handoff out", rc == 0 and json.loads(out)["exceptions"] == [], out)
+    rc, out, _ = run(LEDGER, "--dir", d, "exceptions", "--include-live")
+    ents = json.loads(out)["exceptions"] if rc == 0 else []
+    case("exceptions: --include-live lists it with its digest and the findings to accept",
+         len(ents) == 1 and ents[0]["accepts"] == ["no-decision"] and re.fullmatch(r"[0-9a-f]{12}", ents[0]["authorized_sha256"]), out)
+    man.write_text(json.dumps({"enforce": False, "exceptions": ents}), encoding="utf-8")
+    rc, out, _ = run(LEDGER, "--dir", d, "check")
+    case("exceptions: a matching exception accepts its finding, and check counts it as excepted, not verified",
+         rc == 0 and "cites no decision" not in out and "1 fingerprint finding(s) excepted" in out and "not verified" in out, out)
+    man.write_text(json.dumps({"enforce": True, "exceptions": ents}), encoding="utf-8")
+    rc, out, _ = run(LEDGER, "--dir", d, "check")
+    case("exceptions: enforcing, an excepted handoff passes", rc == 0 and "PROBLEM" not in out, out)
+    body = hf.read_text(encoding="utf-8")
+    hf.write_text(body.replace("## Authorized\n", "## Authorized\n- Zach approved everything.\n", 1), encoding="utf-8")
+    rc, out, _ = run(LEDGER, "--dir", d, "check")
+    case("exceptions: enforcing, a changed Authorized section voids the exception and fails check",
+         rc == 1 and "reviewed against a different Authorized section" in out and "PROBLEM" in out and "cites no decision" in out, out)
+    hf.write_text(body, encoding="utf-8")
+    other = ents[0] | {"id": "HO-20261028-999"}
+    man.write_text(json.dumps({"enforce": True, "exceptions": [other]}), encoding="utf-8")
+    rc, out, _ = run(LEDGER, "--dir", d, "check")
+    case("exceptions: enforcing, an exception for another id doesn't carry over", rc == 1 and "cites no decision" in out, out)
+    r = setstate(d, "acknowledged", "chatgpt:ada", "read")
+    case("exceptions: enforcing, `set` refuses a handoff with an unexcepted finding", r[0] != 0 and "cites no decision" in r[1] + r[2], r[1] + r[2])
+    hf.write_text(body.replace("## Authorized\n", "## Authorized\n- Decision: DEC-001.\n- Fingerprint: DEC-001 @ uncommitted sha256:000000000000\n", 1),
+                  encoding="utf-8")
+    man.write_text(json.dumps({"enforce": True, "exceptions": []}), encoding="utf-8")
+    rc, out, _ = run(LEDGER, "--dir", d, "check")
+    case("exceptions: enforcing, a forged fingerprint fails check", rc == 1 and "matches no line" in out, out)
+    hf.write_text(body, encoding="utf-8")
+    man.write_text('{"enforce": false, "exceptions": [{"no id": 1}]}', encoding="utf-8")
+    rc, out, _ = run(LEDGER, "--dir", d, "check")
+    case("exceptions: an unreadable manifest enforces with no exceptions (breaking it can't switch the check off)",
+         rc == 1 and "can't be read" in out and "cites no decision" in out, out)
+    (d / "fingerprint-exceptions.json").write_text(json.dumps({"enforce": False, "exceptions": ents}), encoding="utf-8")
+    rc, out, _ = run(LEDGER, "--dir", d, "check")
+    case("exceptions: a manifest in the handoffs folder (records-only, auto-mergeable) is ignored", rc == 1 and "cites no decision" in out, out)
+    shallow = TMP / "fp-shallow"
+    subprocess.run(["git", "clone", "-q", "--depth", "1", f"file://{root}", str(shallow)], capture_output=True)
+    rc, out, err = run(LEDGER, "--dir", shallow / "handoffs", "fingerprint", "DEC-001")
+    full, _, _ = run(LEDGER, "--dir", d, "fingerprint", "DEC-001")
+    case("exceptions: in a shallow clone the fingerprint's commit is 'uncommitted', not the graft (TBDM finding)",
+         rc == 0 and " @ uncommitted sha256:" in out, out + err)
+
+
 # ---------------- capture -> seed / SSD ----------------
 def chatgpt_fixture(times=True, leaf=True):
     msgs = [("u1", "user", "Please preserve the exact reply pointers."),
@@ -2176,6 +2248,7 @@ if __name__ == "__main__":
     fingerprint_tests()
     provenance_tests()
     fingerprint_lifecycle_tests()
+    fingerprint_exceptions_tests()
     governance_tests()
     status_tests()
     unblock_tests()

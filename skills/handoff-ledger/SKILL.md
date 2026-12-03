@@ -384,6 +384,32 @@ fingerprint and no warning. With `fingerprint_since` set, warnings about what Au
 What a fingerprint proves: the cited line is byte-for-byte the one in the ledger. What it
 doesn't: who wrote that line.
 
+### Exceptions and enforcement (DEC-214's last stage)
+
+`governance/fingerprint-exceptions.json` beside the handoffs folder (a fixed place: a copy
+inside the handoffs folder is ignored, so a records-only change can't add an exception or
+switch enforcement off) holds owner-reviewed exceptions and the switch:
+
+```json
+{"enforce": false,
+ "exceptions": [{"id": "HO-...", "authorized_sha256": "<12 hex>", "accepts": ["no-decision"], "reason": "..."}]}
+```
+
+- While the file exists, `fingerprint_since` no longer scopes anything: `created:` and Log
+  times are written by the handoff's writer, so a backdated handoff could skip the check.
+- An exception accepts exactly the findings it lists (`no-decision`, `missing-fp:DEC-…`,
+  `not-adopted:DEC-…`, `not-in-ledger:DEC-…`, `withdrawn:DEC-…`, `fp-mismatch:DEC-…`,
+  `fp-stale:DEC-…`) for that one handoff, and only while its Authorized section (fingerprint
+  lines aside) still has the digest that was reviewed. Any change voids it. `check` counts
+  excepted findings separately: accepted, not verified.
+- `"enforce": true` turns every unexcepted finding into a problem: `check` fails and `set`
+  refuses. A manifest that can't be read enforces with no exceptions.
+- `handoff.py exceptions` prints candidate entries for finished handoffs (`--include-live`
+  adds live ones; an exception for live work is the owner's call, not cleanup). Fill in
+  each `reason` before proposing the file.
+- In a shallow clone a fingerprint's commit is written `uncommitted` (blame would name the
+  graft); the hash, which is what `check` compares, is unaffected.
+
 ## Provenance and cross-family review (DEC-237, warn-only)
 
 `check --base REF` reads the outputs new or changed since REF and warns, never fails:
