@@ -988,6 +988,24 @@ def fingerprint_warnings(text, meta, d):
         # (Codex security on #85); code spans like `<id>` are fine
         out.append("the Authorized section contains an HTML comment or tag; write it as plain Markdown "
                    "(put placeholders like <id> in backticks)")
+    if m:
+        # The check's section ends only at a line starting "## ". Any other heading a reader takes as ending it
+        # ("# x", "##<tab>x", a setext or quoted heading) would leave text the reader sees outside Authorized still
+        # checked, so only plain "### " to "###### " subheadings may sit inside (Codex security on #85). The body
+        # is read after a blank line so a leading "---" isn't taken for front matter.
+        for line, _ in rendered_headings("\n" + m.group(1)):
+            if not re.match(r"#{3,6} \S", line):
+                out.append(f"the Authorized section contains the heading {line.strip()!r}; inside Authorized use only "
+                           "'### ' subheadings, and start the next section with '## '")
+        bare = [CONTAINER_RE.sub("", x) for x in m.group(1).split("\n")]
+        if any(re.match(r" {0,3}(?:`{3,}|~{3,})", x) for x in bare):
+            # a fence can hold a "## " line that ends the check's section while the reader's continues (Codex security on #85)
+            out.append("the Authorized section contains a code fence; write it as plain Markdown (use `code spans` instead)")
+        if any(re.match(r" {0,3}\[[^\]]*\]:", x) for x in bare):
+            # a reference definition is never rendered, so its destination line could hide a TODO that keeps a filled-in
+            # prepared handoff exempt as a draft, or a citation (Codex security on #85)
+            out.append("the Authorized section contains a link reference definition ([label]: ...), which isn't shown "
+                       "to a reader; write links inline")
     if re.search(r"<h[1-6][\s>/]", authorized_section_body_text(text), re.I):   # HTML headings can't be read reliably
         out.append("the handoff contains an HTML heading (<h1>-<h6>); write headings in Markdown")   # without a full parser (Codex on #85)
     for line, t in rendered_headings(text):   # markup can't be read reliably without a full HTML parser (Codex on #85)

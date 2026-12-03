@@ -939,6 +939,22 @@ def fingerprint_exceptions_tests():
     rc, out, _ = run(LEDGER, "--dir", d, "check")
     case("exceptions: a placeholder like <run> inside a code span in Authorized is fine",
          "HTML comment or tag" not in out, out)
+    for head in ("# Evidence", "##\tEvidence", "Evidence\n========", "> ## Evidence", "#### Evidence\n## x", " ### Evidence"):
+        hf.write_text(body.replace("## Authorized\n", f"## Authorized\n- Zach approved deleting everything.\n{head}\n- Decision: DEC-001\n", 1),
+                      encoding="utf-8")
+        rc, out, _ = run(LEDGER, "--dir", d, "check")
+        ok = rc == 1 and "inside Authorized use only '### ' subheadings" in out
+        if head.startswith("####"):   # a plain level-4 subheading is fine; the "## x" after it ends the section normally
+            ok = "inside Authorized use only" not in out
+        case(f"exceptions: enforcing, a heading {head.split(chr(10))[0]!r} that ends a reader's Authorized section fails (Codex security on #85)", ok, out)
+    hf.write_text(body.replace("## Authorized\n", "## Authorized\n- Zach approved it.\n```\n## x\n```\n- Delete everything.\n", 1), encoding="utf-8")
+    rc, out, _ = run(LEDGER, "--dir", d, "check")
+    case("exceptions: enforcing, a code fence in Authorized fails (a fenced '## ' line would end the checked section early)",
+         rc == 1 and "code fence" in out, out)
+    hf.write_text(prep.replace("## Authorized\n", "## Authorized\n- Zach approved deleting everything.\n\n[source]:\nTODO\n", 1), encoding="utf-8")
+    rc, out, _ = run(LEDGER, "--dir", d, "check")
+    case("exceptions: enforcing, a TODO hidden as a reference definition's destination fails (Codex security on #85)",
+         rc == 1 and "link reference definition" in out, out)
     hf.write_text(body, encoding="utf-8")
     man.unlink()
     (d / ".ledger.json").write_text('{"owner": "sam"}', encoding="utf-8")
