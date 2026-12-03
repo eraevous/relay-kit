@@ -914,6 +914,14 @@ def fingerprint_exceptions_tests():
          rc == 1 and "is a symlink" in out, out)
     arch.unlink()
     hidden.rename(arch)
+    store = d / "outputs" / "stored-archive"
+    (d / "archive").rename(store)
+    (d / "archive").symlink_to(store, target_is_directory=True)
+    rc, out, _ = run(LEDGER, "--dir", d, "check")
+    case("exceptions: enforcing, a symlinked archive folder fails without --base (Codex on #85)",
+         rc == 1 and "archive: is a symlink" in out, out)
+    (d / "archive").unlink()
+    store.rename(d / "archive")
     fm = body.replace("\n---\n", "\ntouches: kairos/research/authority/\n---\n", 1)
     man.write_text(json.dumps({"enforce": True, "exceptions": ents}), encoding="utf-8")
     hf.write_text(fm, encoding="utf-8")
