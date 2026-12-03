@@ -803,11 +803,17 @@ def exceptions_manifest(d):
 def body_digest(text):
     """What an exception is bound to: the whole handoff body (every section that defines the work, not only
     Authorized: Task, Expected output and Limits can widen it; Codex security on #85), without the front matter,
-    the Log section and fingerprint lines (the tool writes those), trailing spaces and blank lines. 64 hex."""
-    body = authorized_section_body_text(text)
+    the Log section and fingerprint lines (the tool writes those, each with its newline). Everything else is hashed
+    exactly, blank lines and spacing included: they change how Markdown renders (Codex security on #85). 64 hex."""
+    body = text
+    if text.startswith("---"):
+        lines = text.split("\n")
+        end = next((i for i in range(1, len(lines)) if lines[i].strip() == "---"), 0)
+        if end:
+            body = "\n".join(lines[end + 1:])
     body = re.sub(r"^## Log[^\S\n]*\n.*?(?=^## |\Z)", "", body, flags=re.S | re.M)
-    lines = [x.rstrip() for x in FP_RE.sub("", body).split("\n")]
-    return hashlib.sha256("\n".join(x for x in lines if x).encode("utf-8")).hexdigest()
+    body = re.sub(FP_RE.pattern + r"\n?", "", body, flags=re.M)
+    return hashlib.sha256(body.encode("utf-8")).hexdigest()
 
 
 def trusted_decisions_path(d):
@@ -1730,6 +1736,18 @@ def cmd_check(a):
                 rel = q.relative_to(a.dir)
                 if q.is_symlink() and rel.parts[0] != "outputs":
                     per_file.append((False, f"{rel.as_posix()}: is a symlink; the handoffs folder holds files and folders of its own"))
+                elif q.is_file() and rel.parts[0] == "outputs":
+                    # outputs/ isn't checked, so a handoff moved there would drop out (Codex security on #85): an output
+                    # never has a status: line beside a handoff id, nor an Authorized heading
+                    try:
+                        out_text = q.read_bytes().decode("utf-8", "replace")
+                    except OSError:
+                        continue
+                    if (re.search(r"^#{1,6}[^\S\n]+Authori[sz]ed\b", out_text, re.M | re.I)
+                            or (re.search(rf"^[^\S\n]*id[^\S\n]*:[^\S\n]*['\"]?{ID_PAT}\b", out_text, re.M)
+                                and re.search(r"^[^\S\n]*status[^\S\n]*:", out_text, re.M))):
+                        per_file.append((False, f"{rel.as_posix()}: reads as a handoff (an id and status, or an Authorized "
+                                                "section) inside outputs/, which isn't checked; handoffs live outside outputs/"))
                 elif q.is_file() and rel.parts[0] != "outputs" and not re.match(rf"^{ID_PAT}\.md$", n):
                     # a handoff renamed out of the HO-*.md pattern would drop out of every check above; --base catches
                     # it, but it's optional, so a file that still reads as a handoff is a problem here (Codex on #85)

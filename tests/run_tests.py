@@ -816,6 +816,17 @@ def fingerprint_exceptions_tests():
          rc == 1 and "erased-history.md: holds handoff" in out, out)
     (d / "erased-history.md").write_text(body, encoding="utf-8")
     (d / "erased-history.md").rename(hf)
+    hf.rename(d / "outputs" / hf.name)
+    rc, out, _ = run(LEDGER, "--dir", d, "check")
+    case("exceptions: enforcing, a handoff moved into outputs/ is still caught without --base (Codex security on #85)",
+         rc == 1 and "reads as a handoff" in out, out)
+    (d / "outputs" / hf.name).rename(hf)
+    man.write_text(json.dumps({"enforce": True, "exceptions": ents}), encoding="utf-8")
+    hf.write_text(body.replace("## Authorized\n", "\n## Authorized\n", 1), encoding="utf-8")
+    rc, out, _ = run(LEDGER, "--dir", d, "check")
+    case("exceptions: enforcing, adding a blank line voids an exception (blank lines change rendering; Codex security on #85)",
+         rc == 1 and "reviewed against a different handoff" in out, out)
+    hf.write_text(body, encoding="utf-8")
     other = ents[0] | {"id": "HO-20261028-999"}
     man.write_text(json.dumps({"enforce": True, "exceptions": [other]}), encoding="utf-8")
     rc, out, _ = run(LEDGER, "--dir", d, "check")
