@@ -862,11 +862,14 @@ def authorized_headings(text):
     bare = [CONTAINER_RE.sub("", x) for x in lines]   # list items and block quotes render headings too (Codex security on #85)
     for i, (line, b) in enumerate(zip(lines, bare)):
         m = ATX_RE.match(b)
-        if (m and norm(m.group(1)) == "authorized") or any(norm(h) == "authorized" for h in HTML_H_RE.findall(line)):
+        if m and norm(m.group(1)) == "authorized":
             out.append(line)
         elif (b.strip() and norm(b) == "authorized" and i + 1 < len(lines)
               and SETEXT_RE.match(bare[i + 1])):
             out.append(line)
+    for h in HTML_H_RE.finditer(text):   # over the whole text: an HTML heading may span lines (Codex on #85)
+        if norm(re.sub(r"<[^>]*>", "", h.group(1))) == "authorized":
+            out.append(" ".join(h.group(0).split()))
     return out
 
 
