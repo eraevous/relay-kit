@@ -921,6 +921,17 @@ def fingerprint_exceptions_tests():
     case("exceptions: enforcing, a prepared draft with a TODO under Authorized isn't held to it yet",
          "cites no decision" not in out, out)
     hf.write_text(body, encoding="utf-8")
+    hid = body.replace("## Authorized\n", "## Authorized\n<!-- DEC-001 -->\n", 1)
+    hf.write_text(hid, encoding="utf-8")
+    man.write_text(json.dumps({"enforce": True, "exceptions": []}), encoding="utf-8")
+    rc, out, _ = run(LEDGER, "--dir", d, "check")
+    case("exceptions: enforcing, an HTML comment in Authorized fails (it could hide a citation; Codex security on #85)",
+         rc == 1 and "HTML comment or tag" in out, out)
+    hf.write_text(body.replace("## Authorized\n", "## Authorized\n- Identity: `copilot:x#<run>`\n", 1), encoding="utf-8")
+    rc, out, _ = run(LEDGER, "--dir", d, "check")
+    case("exceptions: a placeholder like <run> inside a code span in Authorized is fine",
+         "HTML comment or tag" not in out, out)
+    hf.write_text(body, encoding="utf-8")
     man.unlink()
     (d / ".ledger.json").write_text('{"owner": "sam"}', encoding="utf-8")
     rc, out, _ = run(LEDGER, "--dir", d, "check")

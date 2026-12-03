@@ -979,6 +979,11 @@ def fingerprint_warnings(text, meta, d):
         out.append("more than one '## Authorized' section; only the first is checked, so a handoff may have exactly one")
     elif heads and heads[0] != "## Authorized":
         out.append(f"the Authorized heading is written '{heads[0]}'; write it exactly '## Authorized' so the check reads it")
+    if m and re.search(r"<!--|<[A-Za-z/!?]", re.sub(r"`+[^`\n]*`+", "", m.group(1))):
+        # a comment or raw HTML can hide a citation and fingerprint from a reader while the check counts them
+        # (Codex security on #85); code spans like `<id>` are fine
+        out.append("the Authorized section contains an HTML comment or tag; write it as plain Markdown "
+                   "(put placeholders like <id> in backticks)")
     if re.search(r"<h[1-6][\s>/]", authorized_section_body_text(text), re.I):   # HTML headings can't be read reliably
         out.append("the handoff contains an HTML heading (<h1>-<h6>); write headings in Markdown")   # without a full parser (Codex on #85)
     for line, t in rendered_headings(text):   # markup can't be read reliably without a full HTML parser (Codex on #85)
