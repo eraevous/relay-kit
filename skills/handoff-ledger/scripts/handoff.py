@@ -864,11 +864,19 @@ def heading_letters(t):
     t = t or ""
     for _ in range(2):   # one level of references renders; a second catches &amp;#105; shown literally as well
         t = html.unescape(t)
-    t = re.sub(r"!?\[([^\]]*)\]\([^)]*\)", r"\1", t)   # [text](url), ![alt](src)
+    t = re.sub(r"!?\[([^\]]*)\](?:\([^)]*\)|\[[^\]]*\])", r"\1", t)   # [text](url), [text][ref], [text][], ![alt](src)
     t = re.sub(r"<[^>]*>", "", t)
     t = "".join(c for c in unicodedata.normalize("NFKC", t) if unicodedata.category(c) != "Cf")
     t = unicodedata.normalize("NFKD", t.casefold().translate(CONFUSABLE))
     return "".join(c for c in t if c.isascii() and c.isalpha())
+
+
+def reads_authorized(letters):
+    """A heading counts if its letters *contain* "authori" (Authorized, Authorised, Authorization,
+    "Authorized grant", a reference label glued on...): containment, not equality, so a suffix or
+    prefix can't make a heading escape (Codex on #85, eighth variant). Over-broad on purpose: only one
+    such heading is allowed, and it must be the canonical one."""
+    return "authori" in letters
 
 
 def authorized_headings(text):
@@ -879,16 +887,19 @@ def authorized_headings(text):
     example heading inside a fence therefore counts too; quote it as text instead."""
     norm = heading_letters
     lines, out = text.split("\n"), []
+    if lines and lines[0].strip() == "---":   # front matter isn't rendered: its closing --- is no setext underline
+        end = next((i for i in range(1, len(lines)) if lines[i].strip() == "---"), 0)
+        lines = [""] * (end + 1) + lines[end + 1:]
     bare = [CONTAINER_RE.sub("", x) for x in lines]   # list items and block quotes render headings too (Codex security on #85)
     for i, (line, b) in enumerate(zip(lines, bare)):
         m = ATX_RE.match(b)
-        if m and norm(m.group(1)) == "authorized":
+        if m and reads_authorized(norm(m.group(1))):
             out.append(line)
-        elif (b.strip() and norm(b) == "authorized" and i + 1 < len(lines)
+        elif (b.strip() and reads_authorized(norm(b)) and i + 1 < len(lines)
               and SETEXT_RE.match(bare[i + 1])):
             out.append(line)
-    for h in HTML_H_RE.finditer(text):   # over the whole text: an HTML heading may span lines (Codex on #85)
-        if norm(h.group(1)) == "authorized":
+    for h in HTML_H_RE.finditer("\n".join(lines)):   # over the whole text: an HTML heading may span lines (Codex on #85)
+        if reads_authorized(norm(h.group(1))):
             out.append(" ".join(h.group(0).split()))
     return out
 

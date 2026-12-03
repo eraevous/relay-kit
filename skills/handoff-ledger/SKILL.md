@@ -407,7 +407,7 @@ switch enforcement off) holds owner-reviewed exceptions and the switch:
 - `"enforce": true` turns every unexcepted finding into a problem: `check` fails and `set`
   refuses. A manifest that can't be read enforces with no exceptions.
 - A handoff has exactly one Authorized heading, written exactly `## Authorized`. Any other
-  heading that reads "Authorized" (another level, closing hashes, an underline, a list item or block quote, an HTML <h2>, other case or
+  heading that reads "Authorized" (another level, closing hashes, an underline, a list item or block quote, an HTML <h2>, a link, a prefix or suffix, other case or
   spacing, even inside a code fence) is a finding: only one section is checked.
 - `handoff.py exceptions` prints candidate entries for finished handoffs (`--include-live`
   adds live ones; an exception for live work is the owner's call, not cleanup). Fill in
