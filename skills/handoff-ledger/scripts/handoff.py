@@ -630,17 +630,22 @@ AUTH_RE = re.compile(r"^## Authorized[^\S\n]*\n(.*?)(?=^## |\Z)", re.S | re.M)
 _LEDGER_CACHE = {}
 
 
-def authorized_section(text):
-    """The Authorized section of the body: front matter is masked (same length, so offsets still fit
-    the original text), so a copy of the section hidden in the front matter is never the one checked,
-    digested or fingerprinted (Codex on #85). The heading scan skips front matter the same way."""
+def authorized_section_body_text(text):
+    """The text with its front matter blanked (same length), as the checks read the body."""
     if text.startswith("---"):
         lines = text.split("\n")
         end = next((i for i in range(1, len(lines)) if lines[i].strip() == "---"), 0)
         if end:
             cut = sum(len(x) + 1 for x in lines[:end + 1])
-            text = re.sub(r"[^\n]", " ", text[:cut]) + text[cut:]
-    return AUTH_RE.search(text)
+            return re.sub(r"[^\n]", " ", text[:cut]) + text[cut:]
+    return text
+
+
+def authorized_section(text):
+    """The Authorized section of the body: front matter is masked (same length, so offsets still fit
+    the original text), so a copy of the section hidden in the front matter is never the one checked,
+    digested or fingerprinted (Codex on #85). The heading scan skips front matter the same way."""
+    return AUTH_RE.search(authorized_section_body_text(text))
 
 
 def ledger_setting(d, key):
@@ -962,6 +967,8 @@ def fingerprint_warnings(text, meta, d):
         out.append("more than one '## Authorized' section; only the first is checked, so a handoff may have exactly one")
     elif heads and heads[0] != "## Authorized":
         out.append(f"the Authorized heading is written '{heads[0]}'; write it exactly '## Authorized' so the check reads it")
+    if re.search(r"<h[1-6][\s>/]", authorized_section_body_text(text), re.I):   # HTML headings can't be read reliably
+        out.append("the handoff contains an HTML heading (<h1>-<h6>); write headings in Markdown")   # without a full parser (Codex on #85)
     for line, t in rendered_headings(text):   # markup can't be read reliably without a full HTML parser (Codex on #85)
         if re.search(r"<[A-Za-z!/?]", t) or (re.search(r"<[A-Za-z!/?]", line) and not HTML_H_RE.fullmatch(line.strip())):
             out.append(f"the heading {line.strip()!r} contains inline HTML; write headings as plain text")
