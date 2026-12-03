@@ -271,6 +271,7 @@ ACTOR_RE = re.compile(r"^([\w.:-]+?)(?:#([\w-]+))?(?: for ([\w.:-]+?)(?:#[\w-]+)
 FOR_STATES = {"submitted", "acknowledged", "working", "completed"}   # steps a carrier may record for a party (@3 names)
 FREE_TEXT = {"title", "source"}   # front-matter values that may cite '#NNN'; parse_text keeps those
 REQUIRED = ["id", "title", "from", "to", "created", "status", "source", "last_processed"]
+FRONT_MATTER_KEYS = REQUIRED + ["reply_to", "contract", "touches", "waiting_on", "reserved_for", "reserved_until"]
 SECTIONS = ["Task", "Authorized", "Proposals", "Context", "Expected output", "Limits", "Log"]
 LOG_RE = re.compile(r"^- (\S+) \| ([\w-]+) \| ([^|]+?) \|(?: (.*))?$")
 TODO_RE = re.compile(r"^\s*(?:- )?TODO\b", re.M)
@@ -1035,6 +1036,15 @@ def fingerprint_warnings(text, meta, d):
             # prepared handoff exempt as a draft, or a citation (Codex security on #85)
             out.append("the Authorized section contains a link reference definition ([label]: ...), which isn't shown "
                        "to a reader; write links inline")
+    if text.startswith("---"):
+        # a renderer without front-matter support shows these lines as Markdown, so a "## Authorized" or a grant
+        # hidden there would be read but never checked (Codex security on #85): only the tool's own keys, one per line
+        fl = text.split("\n")
+        end = next((i for i in range(1, len(fl)) if fl[i].strip() == "---"), 0)
+        odd = [x for x in fl[1:end] if x.strip() and not re.match(rf"(?:{'|'.join(FRONT_MATTER_KEYS)}):(?: |$)", x)]
+        if odd:
+            out.append(f"the front matter has a line that isn't one of the handoff's own keys ({odd[0].strip()[:40]!r}); "
+                       "keep it to 'key: value' lines")
     if canon(meta.get("status")) not in FINAL and raw_html(text):
         # anywhere in a live handoff, front matter included (a renderer may show it as text): a <style> in Task can hide Authorized's lines from a reader whose renderer keeps
         # raw HTML (Codex security on #85). Finished handoffs aren't acted on; reopening one brings it back under this.

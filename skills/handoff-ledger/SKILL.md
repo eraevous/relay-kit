@@ -411,6 +411,8 @@ switch enforcement off) holds owner-reviewed exceptions and the switch:
   spacing, even inside a code fence) is a finding: only one section is checked.
 - Any heading with letters outside ASCII is a finding too: no look-alike table is complete,
   so headings are written in ASCII. Likewise a heading with inline HTML: write headings as plain text.
+- The front matter holds only the handoff's own `key: value` lines: a renderer without
+  front-matter support would show anything else (a heading, a grant) as Markdown.
 - A live handoff has no raw HTML anywhere (a `<style>` in Task could hide Authorized's lines
   from a reader): only bare placeholders like `<id>` that aren't HTML element names, and autolinks.
 - Authorized itself is plain Markdown: no `<` before a letter (HTML or a comment, even inside
