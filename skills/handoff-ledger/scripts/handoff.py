@@ -779,13 +779,23 @@ def authorized_digest(body):
     return hashlib.sha256("\n".join(x for x in lines if x).encode("utf-8")).hexdigest()[:12]
 
 
-def fingerprint_findings(text, meta, d, scoped=True):
+def trusted_decisions_path(d):
+    """With a manifest, the ledger is always <records>/governance/decisions.jsonl: a handoffs-folder
+    setting (.ledger.json "decisions") could otherwise point the check at nothing, or at a ledger the
+    handoff's writer controls (Codex on #85)."""
+    return d.parent / "governance" / "decisions.jsonl"
+
+
+def fingerprint_findings(text, meta, d, scoped=True, path=None):
     """[(key, message)] for one handoff's Authorized section. Keys are stable ("no-decision",
-    "missing-fp:DEC-001") so an exception can name exactly what it accepts. scoped=False drops the
-    fingerprint_since date scoping (used when a manifest is present)."""
-    path = decisions_path(d)
+    "missing-fp:DEC-001", one per decision) so an exception can name exactly what it accepts.
+    scoped=False drops the fingerprint_since date scoping and reads the trusted ledger (used when
+    a manifest is present)."""
+    path = path or (decisions_path(d) if scoped else trusted_decisions_path(d))
+    if not path or not path.is_file():
+        return []
     m = AUTH_RE.search(text)
-    if not path or not m:
+    if not m:
         return []
     idx, out, body = decision_index(path), [], m.group(1)
     for dec, _, digest in FP_RE.findall(body):
@@ -823,9 +833,9 @@ def fingerprint_findings(text, meta, d, scoped=True):
     if (not since or (created and created >= since)) and canon(meta.get("status")) not in ("prepared", "canceled"):
         have = {f[0] for f in FP_RE.findall(body)}
         missing = [dec for dec in cited if dec not in have and idx.get(dec)]
-        if missing:
-            out.append((f"missing-fp:{','.join(missing)}", "no fingerprint for " + ", ".join(missing) + "; the next `set` adds it, "
-                        f"or run `handoff.py fingerprint {missing[0]}` and paste the line under Authorized"))
+        for dec in missing:   # one key per decision, so fixing one doesn't void an exception for the rest (Codex on #85)
+            out.append((f"missing-fp:{dec}", f"no fingerprint for {dec}; the next `set` adds it, "
+                        f"or run `handoff.py fingerprint {dec}` and paste the line under Authorized"))
         if not cited:
             out.append(("no-decision", "Authorized cites no decision (DEC-NNN), so a reader can't check it against the ledger; "
                         "record Zach's words as a decision and cite it"))
@@ -845,6 +855,8 @@ def fingerprint_warnings(text, meta, d):
     ex = man["exceptions"].get(hid)
     m = AUTH_RE.search(text)
     out = []
+    if m and not trusted_decisions_path(d).is_file():
+        out.append(f"governance/{EXCEPTIONS_FILE} exists but governance/decisions.jsonl doesn't, so nothing under Authorized can be checked")
     if man["error"]:
         out.append(f"governance/{EXCEPTIONS_FILE} can't be read ({man['error']}), so no exception applies")
     if ex and found:

@@ -397,6 +397,8 @@ switch enforcement off) holds owner-reviewed exceptions and the switch:
 
 - While the file exists, `fingerprint_since` no longer scopes anything: `created:` and Log
   times are written by the handoff's writer, so a backdated handoff could skip the check.
+- While the file exists, the decision ledger is always `governance/decisions.jsonl`: a
+  `.ledger.json` `"decisions"` setting is ignored, and a missing ledger is a finding.
 - An exception accepts exactly the findings it lists (`no-decision`, `missing-fp:DEC-…`,
   `not-adopted:DEC-…`, `not-in-ledger:DEC-…`, `withdrawn:DEC-…`, `fp-mismatch:DEC-…`,
   `fp-stale:DEC-…`) for that one handoff, and only while its Authorized section (fingerprint

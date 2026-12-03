@@ -812,6 +812,34 @@ def fingerprint_exceptions_tests():
     (d / "fingerprint-exceptions.json").write_text(json.dumps({"enforce": False, "exceptions": ents}), encoding="utf-8")
     rc, out, _ = run(LEDGER, "--dir", d, "check")
     case("exceptions: a manifest in the handoffs folder (records-only, auto-mergeable) is ignored", rc == 1 and "cites no decision" in out, out)
+    man.write_text(json.dumps({"enforce": True, "exceptions": []}), encoding="utf-8")
+    (d / "fingerprint-exceptions.json").unlink()
+    (d / ".ledger.json").write_text('{"owner": "sam", "fingerprint_since": "2026-11-16T05:00Z", "decisions": "nowhere.jsonl"}',
+                                    encoding="utf-8")
+    rc, out, _ = run(LEDGER, "--dir", d, "check")
+    case("exceptions: enforcing, a handoffs-folder 'decisions' setting can't point the check away from governance/ (Codex on #85)",
+         rc == 1 and "cites no decision" in out, out)
+    (d / ".ledger.json").write_text('{"owner": "sam", "fingerprint_since": "2026-11-16T05:00Z"}', encoding="utf-8")
+    led = gov / "decisions.jsonl"
+    led.rename(gov / "moved.jsonl")
+    rc, out, _ = run(LEDGER, "--dir", d, "check")
+    case("exceptions: enforcing, a missing governance/decisions.jsonl fails rather than silencing the check",
+         rc == 1 and "decisions.jsonl doesn't" in out, out)
+    (gov / "moved.jsonl").rename(led)
+    with led.open("a", encoding="utf-8") as f:
+        f.write('{"id": "DEC-002", "status": "adopted", "decision": "also"}\n')
+    hf.write_text(body.replace("## Authorized\n", "## Authorized\n- Decisions: DEC-001 and DEC-002.\n", 1), encoding="utf-8")
+    rc, out, _ = run(LEDGER, "--dir", d, "exceptions", "--include-live")
+    two = json.loads(out)["exceptions"] if rc == 0 else []
+    case("exceptions: each missing fingerprint is its own finding (Codex on #85)",
+         len(two) == 1 and two[0]["accepts"] == ["missing-fp:DEC-001", "missing-fp:DEC-002"], out)
+    man.write_text(json.dumps({"enforce": True, "exceptions": two}), encoding="utf-8")
+    t = hf.read_text(encoding="utf-8")
+    fp1 = run(LEDGER, "--dir", d, "fingerprint", "DEC-001")[1].strip()
+    hf.write_text(t.replace("- Decisions: DEC-001 and DEC-002.\n", "- Decisions: DEC-001 and DEC-002.\n" + fp1 + "\n", 1), encoding="utf-8")
+    rc, out, _ = run(LEDGER, "--dir", d, "check")
+    case("exceptions: adding one of two missing fingerprints keeps the exception for the other", rc == 0 and "PROBLEM" not in out, out)
+    hf.write_text(body, encoding="utf-8")
     shallow = TMP / "fp-shallow"
     subprocess.run(["git", "clone", "-q", "--depth", "1", f"file://{root}", str(shallow)], capture_output=True)
     rc, out, err = run(LEDGER, "--dir", shallow / "handoffs", "fingerprint", "DEC-001")
