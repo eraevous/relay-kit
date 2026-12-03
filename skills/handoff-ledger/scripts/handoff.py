@@ -785,7 +785,7 @@ def exceptions_manifest(d):
     folder, so a records-only change (handoffs/, which may merge without the owner) can neither add an
     exception nor turn enforcement off. Shape:
         {"enforce": false,
-         "exceptions": [{"id": "HO-...", "authorized_sha256": "<64 hex>", "accepts": ["no-decision"], "reason": "..."}]}
+         "exceptions": [{"id": "HO-...", "status": "completed", "body_sha256": "<64 hex>", "accepts": ["no-decision"], "reason": "..."}]}
     A present manifest also ends the date scoping (created/moved after fingerprint_since): a writer
     controls those dates, so a backdated handoff could otherwise skip the check (Kate on HO-RK-20261203-TBDM).
     An unreadable manifest is treated as enforcing with no exceptions, so breaking it can't switch the check off."""
@@ -800,11 +800,14 @@ def exceptions_manifest(d):
         return {"enforce": True, "exceptions": {}, "error": f"{type(e).__name__}: {e}"}
 
 
-def authorized_digest(body):
-    """What an exception is bound to: the Authorized section without its fingerprint lines (the tool
-    appends those, and each is checked on its own), trailing spaces and blank lines. All 64 hex digits."""
+def body_digest(text):
+    """What an exception is bound to: the whole handoff body (every section that defines the work, not only
+    Authorized: Task, Expected output and Limits can widen it; Codex security on #85), without the front matter,
+    the Log section and fingerprint lines (the tool writes those), trailing spaces and blank lines. 64 hex."""
+    body = authorized_section_body_text(text)
+    body = re.sub(r"^## Log[^\S\n]*\n.*?(?=^## |\Z)", "", body, flags=re.S | re.M)
     lines = [x.rstrip() for x in FP_RE.sub("", body).split("\n")]
-    return hashlib.sha256("\n".join(x for x in lines if x).encode("utf-8")).hexdigest()   # all 64 hex: a 48-bit prefix can be collided (Codex security on #85)
+    return hashlib.sha256("\n".join(x for x in lines if x).encode("utf-8")).hexdigest()
 
 
 def trusted_decisions_path(d):
@@ -1078,16 +1081,18 @@ def fingerprint_warnings(text, meta, d):
     if man["error"]:
         out.append(f"governance/{EXCEPTIONS_FILE} can't be read ({man['error']}), so no exception applies")
     if ex and found:
-        if m and ex.get("authorized_sha256") == authorized_digest(m.group(1)):
+        if (ex.get("body_sha256") == body_digest(text)
+                and canon(str(ex.get("status", ""))) == canon(meta.get("status"))):   # status too: an exception for finished
+            # work mustn't follow the handoff back into live work (Codex security on #85)
             accepted = set(ex.get("accepts", []))
             _EXCEPTED.extend(f"{hid}: {k}" for k, _ in found if k in accepted)
             found = [(k, msg) for k, msg in found if k not in accepted]
-        elif not re.fullmatch(r"[0-9a-f]{64}", str(ex.get("authorized_sha256", ""))):
-            out.append(f"the exception for {hid} in governance/{EXCEPTIONS_FILE} has a short digest, which a writer could "
-                       "collide; regenerate it (`handoff.py exceptions`) for the owner to review again")
+        elif not re.fullmatch(r"[0-9a-f]{64}", str(ex.get("body_sha256", ""))):
+            out.append(f"the exception for {hid} in governance/{EXCEPTIONS_FILE} has no full body_sha256 (an older or short "
+                       "digest); regenerate it (`handoff.py exceptions`) for the owner to review again")
         else:
             out.append(f"the exception for {hid} in governance/{EXCEPTIONS_FILE} was reviewed against a different "
-                       "Authorized section (it changed since), so it no longer applies; cite an adopted decision, "
+                       "handoff (its body or status changed since), so it no longer applies; cite an adopted decision, "
                        "or ask the owner to review the exception again")
     out += [msg for _, msg in found]
     prefix = "fingerprint (enforced): " if man["enforce"] else "warning: "
@@ -1112,7 +1117,7 @@ def exception_entries(d, final_only=True):
         if not found or not m or (final_only and canon(meta.get("status")) not in FINAL):
             continue
         out.append({"id": meta.get("id", p.stem), "status": meta.get("status"),
-                    "authorized_sha256": authorized_digest(m.group(1)),
+                    "body_sha256": body_digest(text),
                     "accepts": sorted({k for k, _ in found}), "reason": ""})
     return out
 
@@ -1724,6 +1729,16 @@ def cmd_check(a):
                 rel = q.relative_to(a.dir)
                 if q.is_symlink() and rel.parts[0] != "outputs":
                     per_file.append((False, f"{rel.as_posix()}: is a symlink; the handoffs folder holds files and folders of its own"))
+                elif q.is_file() and rel.parts[0] != "outputs" and not re.match(rf"^{ID_PAT}\.md$", n):
+                    # a handoff renamed out of the HO-*.md pattern would drop out of every check above; --base catches
+                    # it, but it's optional, so a file that still reads as a handoff is a problem here (Codex on #85)
+                    try:
+                        head = q.read_bytes()[:4096].decode("utf-8", "replace")
+                    except OSError:
+                        continue
+                    hm = re.match(rf"---[^\S\n]*\n(?:.*\n)*?id:[^\S\n]*({ID_PAT})[^\S\n]*\n", head)
+                    if hm:
+                        per_file.append((False, f"{rel.as_posix()}: holds handoff {hm.group(1)} but isn't named {hm.group(1)}.md"))
     # A path is the writer's: severity is decided before it is prefixed (above), and a path that could
     # pass for a severity marker or a second line is refused outright (Codex on #85: 'archive: warning: /').
     for q in sorted(a.dir.rglob("HO-*.md")):

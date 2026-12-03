@@ -392,7 +392,7 @@ switch enforcement off) holds owner-reviewed exceptions and the switch:
 
 ```json
 {"enforce": false,
- "exceptions": [{"id": "HO-...", "authorized_sha256": "<64 hex>", "accepts": ["no-decision"], "reason": "..."}]}
+ "exceptions": [{"id": "HO-...", "status": "completed", "body_sha256": "<64 hex>", "accepts": ["no-decision"], "reason": "..."}]}
 ```
 
 - While the file exists, `fingerprint_since` no longer scopes anything: `created:` and Log
@@ -401,8 +401,9 @@ switch enforcement off) holds owner-reviewed exceptions and the switch:
   `.ledger.json` `"decisions"` setting is ignored, and a missing ledger is a finding.
 - An exception accepts exactly the findings it lists (`no-decision`, `missing-fp:DEC-…`,
   `not-adopted:DEC-…`, `not-in-ledger:DEC-…`, `withdrawn:DEC-…`, `fp-mismatch:DEC-…`,
-  `fp-stale:DEC-…`) for that one handoff, and only while its Authorized section (fingerprint
-  lines aside) still has the digest that was reviewed. Any change voids it. `check` counts
+  `fp-stale:DEC-…`, `html`) for that one handoff, and only while its whole body (front matter,
+  Log and fingerprint lines aside) still has the digest that was reviewed and its status is the
+  one reviewed. Any change voids it. `check` counts
   excepted findings separately: accepted, not verified.
 - `"enforce": true` turns every unexcepted finding into a problem: `check` fails and `set`
   refuses. A manifest that can't be read enforces with no exceptions.

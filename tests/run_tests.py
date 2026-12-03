@@ -779,7 +779,7 @@ def fingerprint_exceptions_tests():
     rc, out, _ = run(LEDGER, "--dir", d, "exceptions", "--include-live")
     ents = json.loads(out)["exceptions"] if rc == 0 else []
     case("exceptions: --include-live lists it with its digest and the findings to accept",
-         len(ents) == 1 and ents[0]["accepts"] == ["no-decision"] and re.fullmatch(r"[0-9a-f]{64}", ents[0]["authorized_sha256"]), out)
+         len(ents) == 1 and ents[0]["accepts"] == ["no-decision"] and re.fullmatch(r"[0-9a-f]{64}", ents[0]["body_sha256"]), out)
     man.write_text(json.dumps({"enforce": False, "exceptions": ents}), encoding="utf-8")
     rc, out, _ = run(LEDGER, "--dir", d, "check")
     case("exceptions: a matching exception accepts its finding, and check counts it as excepted, not verified",
@@ -791,8 +791,22 @@ def fingerprint_exceptions_tests():
     hf.write_text(body.replace("## Authorized\n", "## Authorized\n- Zach approved everything.\n", 1), encoding="utf-8")
     rc, out, _ = run(LEDGER, "--dir", d, "check")
     case("exceptions: enforcing, a changed Authorized section voids the exception and fails check",
-         rc == 1 and "reviewed against a different Authorized section" in out and "PROBLEM" in out and "cites no decision" in out, out)
+         rc == 1 and "reviewed against a different handoff" in out and "PROBLEM" in out and "cites no decision" in out, out)
+    hf.write_text(body.replace("## Task\n", "## Task\nAlso delete the production database.\n", 1), encoding="utf-8")
+    rc, out, _ = run(LEDGER, "--dir", d, "check")
+    case("exceptions: enforcing, a changed Task section voids the exception too (Codex security on #85)",
+         rc == 1 and "reviewed against a different handoff" in out, out)
     hf.write_text(body, encoding="utf-8")
+    man.write_text(json.dumps({"enforce": True, "exceptions": [ents[0] | {"status": "completed"}]}), encoding="utf-8")
+    rc, out, _ = run(LEDGER, "--dir", d, "check")
+    case("exceptions: enforcing, an exception reviewed for another status doesn't apply (Codex security on #85)",
+         rc == 1 and "reviewed against a different handoff" in out, out)
+    man.write_text(json.dumps({"enforce": True, "exceptions": ents}), encoding="utf-8")
+    hf.rename(d / "erased-history.md")
+    rc, out, _ = run(LEDGER, "--dir", d, "check")
+    case("exceptions: enforcing, a handoff renamed out of the HO-*.md pattern fails without --base (Codex on #85)",
+         rc == 1 and "erased-history.md: holds handoff" in out, out)
+    (d / "erased-history.md").rename(hf)
     other = ents[0] | {"id": "HO-20261028-999"}
     man.write_text(json.dumps({"enforce": True, "exceptions": [other]}), encoding="utf-8")
     rc, out, _ = run(LEDGER, "--dir", d, "check")
@@ -805,11 +819,11 @@ def fingerprint_exceptions_tests():
     rc, out, _ = run(LEDGER, "--dir", d, "check")
     case("exceptions: enforcing, a forged fingerprint fails check", rc == 1 and "matches no line" in out, out)
     hf.write_text(body, encoding="utf-8")
-    man.write_text(json.dumps({"enforce": True, "exceptions": [ents[0] | {"authorized_sha256": ents[0]["authorized_sha256"][:12]}]}),
+    man.write_text(json.dumps({"enforce": True, "exceptions": [ents[0] | {"body_sha256": ents[0]["body_sha256"][:12]}]}),
                    encoding="utf-8")
     rc, out, _ = run(LEDGER, "--dir", d, "check")
     case("exceptions: enforcing, an exception with a 12-hex digest no longer applies (a 48-bit prefix can be collided; Codex security on #85)",
-         rc == 1 and "short digest" in out and "cites no decision" in out, out)
+         rc == 1 and "no full body_sha256" in out and "cites no decision" in out, out)
     man.write_text(json.dumps({"enforce": True, "exceptions": ents}), encoding="utf-8")
     hf.write_text(body.replace("title:", "title: <style>h2 + ul li{display:none}</style>", 1), encoding="utf-8")
     rc, out, _ = run(LEDGER, "--dir", d, "check")
@@ -947,7 +961,7 @@ def fingerprint_exceptions_tests():
     man.write_text(json.dumps({"enforce": True, "exceptions": ents}), encoding="utf-8")
     rc, out, _ = run(LEDGER, "--dir", d, "check")
     case("exceptions: enforcing, a copy of the reviewed section hidden in the front matter isn't the one checked (Codex on #85)",
-         rc == 1 and "reviewed against a different Authorized section" in out, out)
+         rc == 1 and "reviewed against a different handoff" in out, out)
     hf.write_text(body, encoding="utf-8")
     trick = d / "archive: warning: "
     trick.mkdir()
@@ -1000,7 +1014,7 @@ def fingerprint_exceptions_tests():
     hm = re.search(r"^## Authorized[^\S\n]*\n(.*?)(?=^## |\Z)", held, re.S | re.M).group(1)
     sys.path.insert(0, str(LEDGER.parent))
     import handoff as _h
-    man.write_text(json.dumps({"enforce": True, "exceptions": [ents[0] | {"authorized_sha256": _h.authorized_digest(hm),
+    man.write_text(json.dumps({"enforce": True, "exceptions": [ents[0] | {"body_sha256": _h.body_digest(held),
                                                                         "accepts": ["html", "no-decision"]}]}), encoding="utf-8")
     rc, out, _ = run(LEDGER, "--dir", d, "check")
     case("exceptions: an owner-reviewed exception can accept the html finding for an old handoff, bound to its digest",
