@@ -392,7 +392,7 @@ switch enforcement off) holds owner-reviewed exceptions and the switch:
 
 ```json
 {"enforce": false,
- "exceptions": [{"id": "HO-...", "authorized_sha256": "<12 hex>", "accepts": ["no-decision"], "reason": "..."}]}
+ "exceptions": [{"id": "HO-...", "authorized_sha256": "<64 hex>", "accepts": ["no-decision"], "reason": "..."}]}
 ```
 
 - While the file exists, `fingerprint_since` no longer scopes anything: `created:` and Log

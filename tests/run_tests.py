@@ -779,7 +779,7 @@ def fingerprint_exceptions_tests():
     rc, out, _ = run(LEDGER, "--dir", d, "exceptions", "--include-live")
     ents = json.loads(out)["exceptions"] if rc == 0 else []
     case("exceptions: --include-live lists it with its digest and the findings to accept",
-         len(ents) == 1 and ents[0]["accepts"] == ["no-decision"] and re.fullmatch(r"[0-9a-f]{12}", ents[0]["authorized_sha256"]), out)
+         len(ents) == 1 and ents[0]["accepts"] == ["no-decision"] and re.fullmatch(r"[0-9a-f]{64}", ents[0]["authorized_sha256"]), out)
     man.write_text(json.dumps({"enforce": False, "exceptions": ents}), encoding="utf-8")
     rc, out, _ = run(LEDGER, "--dir", d, "check")
     case("exceptions: a matching exception accepts its finding, and check counts it as excepted, not verified",
@@ -804,6 +804,17 @@ def fingerprint_exceptions_tests():
     man.write_text(json.dumps({"enforce": True, "exceptions": []}), encoding="utf-8")
     rc, out, _ = run(LEDGER, "--dir", d, "check")
     case("exceptions: enforcing, a forged fingerprint fails check", rc == 1 and "matches no line" in out, out)
+    hf.write_text(body, encoding="utf-8")
+    man.write_text(json.dumps({"enforce": True, "exceptions": [ents[0] | {"authorized_sha256": ents[0]["authorized_sha256"][:12]}]}),
+                   encoding="utf-8")
+    rc, out, _ = run(LEDGER, "--dir", d, "check")
+    case("exceptions: enforcing, an exception with a 12-hex digest no longer applies (a 48-bit prefix can be collided; Codex security on #85)",
+         rc == 1 and "short digest" in out and "cites no decision" in out, out)
+    man.write_text(json.dumps({"enforce": True, "exceptions": ents}), encoding="utf-8")
+    hf.write_text(body.replace("title:", "title: <style>h2 + ul li{display:none}</style>", 1), encoding="utf-8")
+    rc, out, _ = run(LEDGER, "--dir", d, "check")
+    case("exceptions: enforcing, raw HTML in a live handoff's front matter fails (Codex security on #85)",
+         rc == 1 and "contains raw HTML" in out, out)
     hf.write_text(body, encoding="utf-8")
     man.write_text('{"enforce": false, "exceptions": [{"no id": 1}]}', encoding="utf-8")
     rc, out, _ = run(LEDGER, "--dir", d, "check")

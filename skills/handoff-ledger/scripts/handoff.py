@@ -784,7 +784,7 @@ def exceptions_manifest(d):
     folder, so a records-only change (handoffs/, which may merge without the owner) can neither add an
     exception nor turn enforcement off. Shape:
         {"enforce": false,
-         "exceptions": [{"id": "HO-...", "authorized_sha256": "<12 hex>", "accepts": ["no-decision"], "reason": "..."}]}
+         "exceptions": [{"id": "HO-...", "authorized_sha256": "<64 hex>", "accepts": ["no-decision"], "reason": "..."}]}
     A present manifest also ends the date scoping (created/moved after fingerprint_since): a writer
     controls those dates, so a backdated handoff could otherwise skip the check (Kate on HO-RK-20261203-TBDM).
     An unreadable manifest is treated as enforcing with no exceptions, so breaking it can't switch the check off."""
@@ -801,9 +801,9 @@ def exceptions_manifest(d):
 
 def authorized_digest(body):
     """What an exception is bound to: the Authorized section without its fingerprint lines (the tool
-    appends those, and each is checked on its own), trailing spaces and blank lines. First 12 hex."""
+    appends those, and each is checked on its own), trailing spaces and blank lines. All 64 hex digits."""
     lines = [x.rstrip() for x in FP_RE.sub("", body).split("\n")]
-    return hashlib.sha256("\n".join(x for x in lines if x).encode("utf-8")).hexdigest()[:12]
+    return hashlib.sha256("\n".join(x for x in lines if x).encode("utf-8")).hexdigest()   # all 64 hex: a 48-bit prefix can be collided (Codex security on #85)
 
 
 def trusted_decisions_path(d):
@@ -1035,10 +1035,10 @@ def fingerprint_warnings(text, meta, d):
             # prepared handoff exempt as a draft, or a citation (Codex security on #85)
             out.append("the Authorized section contains a link reference definition ([label]: ...), which isn't shown "
                        "to a reader; write links inline")
-    if canon(meta.get("status")) not in FINAL and raw_html(authorized_section_body_text(text)):
-        # anywhere in a live handoff: a <style> in Task can hide Authorized's lines from a reader whose renderer keeps
+    if canon(meta.get("status")) not in FINAL and raw_html(text):
+        # anywhere in a live handoff, front matter included (a renderer may show it as text): a <style> in Task can hide Authorized's lines from a reader whose renderer keeps
         # raw HTML (Codex security on #85). Finished handoffs aren't acted on; reopening one brings it back under this.
-        out.append(f"the handoff contains raw HTML ({', '.join(sorted(set(raw_html(authorized_section_body_text(text))))[:3])}), "
+        out.append(f"the handoff contains raw HTML ({', '.join(sorted(set(raw_html(text)))[:3])}), "
                    "which can hide text from a reader; write plain Markdown (placeholders as <name> or {name})")
     if re.search(r"<h[1-6][\s>/]", authorized_section_body_text(text), re.I):   # HTML headings can't be read reliably
         out.append("the handoff contains an HTML heading (<h1>-<h6>); write headings in Markdown")   # without a full parser (Codex on #85)
@@ -1059,6 +1059,9 @@ def fingerprint_warnings(text, meta, d):
             accepted = set(ex.get("accepts", []))
             _EXCEPTED.extend(f"{hid}: {k}" for k, _ in found if k in accepted)
             found = [(k, msg) for k, msg in found if k not in accepted]
+        elif not re.fullmatch(r"[0-9a-f]{64}", str(ex.get("authorized_sha256", ""))):
+            out.append(f"the exception for {hid} in governance/{EXCEPTIONS_FILE} has a short digest, which a writer could "
+                       "collide; regenerate it (`handoff.py exceptions`) for the owner to review again")
         else:
             out.append(f"the exception for {hid} in governance/{EXCEPTIONS_FILE} was reviewed against a different "
                        "Authorized section (it changed since), so it no longer applies; cite an adopted decision, "
