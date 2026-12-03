@@ -806,6 +806,11 @@ def fingerprint_exceptions_tests():
     rc, out, _ = run(LEDGER, "--dir", d, "check")
     case("exceptions: enforcing, a handoff renamed out of the HO-*.md pattern fails without --base (Codex on #85)",
          rc == 1 and "erased-history.md: holds handoff" in out, out)
+    (d / "erased-history.md").write_text(re.sub(r"^(id: .*)$", r"\1 # same handoff", body, count=1, flags=re.M), encoding="utf-8")
+    rc, out, _ = run(LEDGER, "--dir", d, "check")
+    case("exceptions: enforcing, a renamed handoff whose id line has a comment is still caught (Codex on #85)",
+         rc == 1 and "erased-history.md: holds handoff" in out, out)
+    (d / "erased-history.md").write_text(body, encoding="utf-8")
     (d / "erased-history.md").rename(hf)
     other = ents[0] | {"id": "HO-20261028-999"}
     man.write_text(json.dumps({"enforce": True, "exceptions": [other]}), encoding="utf-8")

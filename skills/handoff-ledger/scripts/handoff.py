@@ -1736,7 +1736,9 @@ def cmd_check(a):
                         head = q.read_bytes()[:4096].decode("utf-8", "replace")
                     except OSError:
                         continue
-                    hm = re.match(rf"---[^\S\n]*\n(?:.*\n)*?id:[^\S\n]*({ID_PAT})[^\S\n]*\n", head)
+                    # any id line that names a handoff counts, quoted or with a trailing comment as parse_text allows
+                    # (Codex on #85): a file that merely mentions one in prose is rare outside outputs/, and safer flagged
+                    hm = re.search(rf"^[^\S\n]*id[^\S\n]*:[^\S\n]*['\"]?({ID_PAT})\b", head, re.M)
                     if hm:
                         per_file.append((False, f"{rel.as_posix()}: holds handoff {hm.group(1)} but isn't named {hm.group(1)}.md"))
     # A path is the writer's: severity is decided before it is prefixed (above), and a path that could
