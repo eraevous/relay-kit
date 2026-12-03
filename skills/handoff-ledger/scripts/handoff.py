@@ -868,17 +868,21 @@ CONFUSABLE = str.maketrans("аеорсіјԁսхуһԛԝѕɑοαιεριτυνκ
                            "aeopcijduxyhqwsaoaieeptuvknxcadeiotuzr")
 
 
-def heading_letters(t):
+def heading_letters(t, strip=True):
     """The letters a reader sees in a heading's text: HTML character references decoded, tags and
     Markdown links/emphasis/escapes reduced to their text, invisible format characters dropped,
     NFKC, look-alike letters mapped to ASCII, case folded, then letters only. So `**Authorized**`,
     `Author&#105;zed`, `Auth\u200borized` and a Cyrillic `а` all read "authorized" (Codex on #85)."""
     import html, unicodedata
     t = t or ""
+    if strip:
+        # a backslash escape is literal text, never markup: make it a reference before tags are removed,
+        # so `\<Authorized\>` stays visible (Codex security on #85)
+        t = re.sub(r"\\([!-/:-@\[-`{-~])", lambda m: f"&#{ord(m.group(1))};", t)
+        t = re.sub(r"!?\[([^\]]*)\](?:\([^)]*\)|\[[^\]]*\])", r"\1", t)   # [text](url), [text][ref], [text][], ![alt](src)
+        t = re.sub(r"<[^>]*>", "", t)
     for _ in range(2):   # one level of references renders; a second catches &amp;#105; shown literally as well
         t = html.unescape(t)
-    t = re.sub(r"!?\[([^\]]*)\](?:\([^)]*\)|\[[^\]]*\])", r"\1", t)   # [text](url), [text][ref], [text][], ![alt](src)
-    t = re.sub(r"<[^>]*>", "", t)
     t = "".join(c for c in unicodedata.normalize("NFKC", t) if unicodedata.category(c) != "Cf")
     t = unicodedata.normalize("NFKD", t.casefold().translate(CONFUSABLE))
     return "".join(c for c in t if c.isascii() and c.isalpha())
@@ -921,7 +925,10 @@ def rendered_headings(text):
 def authorized_headings(text):
     """Every rendered heading whose letters read like "Authorized", as written. A quoted example
     heading inside a code fence counts too; quote it as text instead."""
-    return [line for line, t in rendered_headings(text) if reads_authorized(heading_letters(t))]
+    # both readings: markup reduced to its text (catches `Auth<b>ori</b>zed`), and nothing removed at all
+    # (so no stripping rule can ever delete a heading's letters out of sight)
+    return [line for line, t in rendered_headings(text)
+            if reads_authorized(heading_letters(t)) or reads_authorized(heading_letters(t, strip=False))]
 
 
 def non_ascii_headings(text):
