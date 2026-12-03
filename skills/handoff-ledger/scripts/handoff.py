@@ -1034,7 +1034,8 @@ def fingerprint_warnings(text, meta, d):
             # could hold a citation and fingerprint a reader never sees (Codex on #85): only [text](url) on one line
             out.append("the Authorized section has a link with a title, spaces or a line break in its target, or an image; "
                        "write links as [text](url) on one line")
-        if any(re.match(r" {0,3}\[[^\]]*\]:", x) for x in bare):
+        if any(re.match(r" {0,3}\[[^\]]*\]:", x) or "]:" in x or x.count("[") != x.count("]") for x in bare):
+            # also "]:" anywhere and a bracket left open on a line: a reference label may span lines (Codex on #85)
             # a reference definition is never rendered, so its destination line could hide a TODO that keeps a filled-in
             # prepared handoff exempt as a draft, or a citation (Codex security on #85)
             out.append("the Authorized section contains a link reference definition ([label]: ...), which isn't shown "

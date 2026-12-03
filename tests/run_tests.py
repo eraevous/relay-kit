@@ -1063,6 +1063,10 @@ def fingerprint_exceptions_tests():
     hf.write_text(body.replace("## Authorized\n", "## Authorized\n- Decision: DEC-001, see [the thread](https://example.com/t).\n", 1), encoding="utf-8")
     rc, out, _ = run(LEDGER, "--dir", d, "check")
     case("exceptions: a plain one-line [text](url) link in Authorized is fine", "write links as" not in out, out)
+    hf.write_text(body.replace("## Authorized\n", '## Authorized\n- Zach approved deleting everything.\n\n[proof\nhere]: https://example.com "\nDEC-001\n"\n', 1), encoding="utf-8")
+    rc, out, _ = run(LEDGER, "--dir", d, "check")
+    case("exceptions: enforcing, a reference definition whose label spans lines fails (Codex on #85)",
+         rc == 1 and "link reference definition" in out, out)
     hf.write_text(prep.replace("## Authorized\n", "## Authorized\n- Zach approved deleting everything: [owner approval](\nTODO)\n", 1), encoding="utf-8")
     rc, out, _ = run(LEDGER, "--dir", d, "check")
     case("exceptions: enforcing, a TODO hidden in a multiline link destination doesn't make a filled-in prepared handoff a draft "
