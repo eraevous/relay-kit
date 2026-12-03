@@ -934,7 +934,7 @@ def exception_entries(d, final_only=True):
     owner-reviewed governance/fingerprint-exceptions.json. Live handoffs are left out unless asked:
     an exception for live work is a decision for the owner, not cleanup (Kate on HO-RK-20261203-TBDM)."""
     out = []
-    for p in sorted(d.glob("HO-*.md")):
+    for p in sorted(d.glob("HO-*.md")) + archived_handoffs(d):
         text = p.read_text(encoding="utf-8")
         try:
             meta = parse_text(text, p.stem)[0]
@@ -948,6 +948,13 @@ def exception_entries(d, final_only=True):
                     "authorized_sha256": authorized_digest(m.group(1)),
                     "accepts": sorted({k for k, _ in found}), "reason": ""})
     return out
+
+
+def archived_handoffs(d):
+    """Handoffs in subfolders of the handoffs folder (an archive), not its outputs/ folder; history_problems
+    treats them as handoffs too."""
+    return [q for q in sorted(d.rglob("HO-*.md")) if q.parent != d and q.relative_to(d).parts[0] != "outputs"
+            and re.match(rf"^{ID_PAT}\.md$", q.name) and not q.is_symlink()]
 
 
 def cmd_exceptions(a):
@@ -1531,6 +1538,15 @@ def cmd_check(a):
         if meta:
             ids[meta.get("id")] = p.name
         total += [f"{p.name}: {x}" for x in problems]
+    if exceptions_manifest(a.dir) is not None:   # archiving a handoff must not take it out of enforcement (Codex on #85)
+        for p in archived_handoffs(a.dir):
+            text = p.read_text(encoding="utf-8")
+            try:
+                meta = parse_text(text, p.stem)[0]
+            except Refused as e:
+                total.append(f"{p.relative_to(a.dir).as_posix()}: {e}")
+                continue
+            total += [f"{p.relative_to(a.dir).as_posix()}: {x}" for x in fingerprint_warnings(text, meta, a.dir)]
     if (a.dir / LOCK).exists():
         total.append(f"{LOCK} exists: an update is running or was interrupted")
     warnings = [x for x in total if ": warning: " in x]

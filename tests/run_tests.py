@@ -863,6 +863,13 @@ def fingerprint_exceptions_tests():
     case("exceptions: enforcing, `set` fills a missing fingerprint instead of refusing over it (Codex on #85)",
          r[0] == 0 and "- Fingerprint: DEC-001 @" in hf.read_text(encoding="utf-8"), r[1] + r[2])
     hf.write_text(body, encoding="utf-8")
+    man.write_text(json.dumps({"enforce": True, "exceptions": []}), encoding="utf-8")
+    (d / "archive").mkdir(exist_ok=True)
+    hf.rename(d / "archive" / hf.name)
+    rc, out, _ = run(LEDGER, "--dir", d, "check")
+    case("exceptions: enforcing, moving a failing handoff into an archive folder doesn't take it out of the check (Codex on #85)",
+         rc == 1 and "archive/" + hf.name in out and "cites no decision" in out, out)
+    (d / "archive" / hf.name).rename(hf)
     rc, fpo, _ = run(LEDGER, "--dir", d, "fingerprint", "DEC-001")
     case("exceptions: with a manifest, `fingerprint` reads the same trusted ledger as the check (Codex on #85)",
          rc == 0 and fpo.startswith("- Fingerprint: DEC-001 @"), fpo)
