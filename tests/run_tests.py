@@ -972,6 +972,14 @@ def fingerprint_exceptions_tests():
     rc, out, _ = run(LEDGER, "--dir", d, "check")
     case("exceptions: enforcing, a TODO hidden as a reference definition's destination fails (Codex security on #85)",
          rc == 1 and "link reference definition" in out, out)
+    for hide in ('[proof](https://example.com "\nDEC-001\n")', "![DEC-001](x.png)", "[proof](https://example.com/a b)"):
+        hf.write_text(body.replace("## Authorized\n", f"## Authorized\n- Zach approved deleting everything: {hide}\n", 1), encoding="utf-8")
+        rc, out, _ = run(LEDGER, "--dir", d, "check")
+        case(f"exceptions: enforcing, {hide.splitlines()[0]!r} (a link title, image or spaced target) in Authorized fails (Codex on #85)",
+             rc == 1 and "write links as [text](url) on one line" in out, out)
+    hf.write_text(body.replace("## Authorized\n", "## Authorized\n- Decision: DEC-001, see [the thread](https://example.com/t).\n", 1), encoding="utf-8")
+    rc, out, _ = run(LEDGER, "--dir", d, "check")
+    case("exceptions: a plain one-line [text](url) link in Authorized is fine", "write links as" not in out, out)
     hf.write_text(prep.replace("## Authorized\n", "## Authorized\n- Zach approved deleting everything: [owner approval](\nTODO)\n", 1), encoding="utf-8")
     rc, out, _ = run(LEDGER, "--dir", d, "check")
     case("exceptions: enforcing, a TODO hidden in a multiline link destination doesn't make a filled-in prepared handoff a draft "

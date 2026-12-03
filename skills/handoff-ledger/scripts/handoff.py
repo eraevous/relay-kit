@@ -1003,6 +1003,11 @@ def fingerprint_warnings(text, meta, d):
         if any(re.match(r" {0,3}(?:`{3,}|~{3,})", x) for x in bare):
             # a fence can hold a "## " line that ends the check's section while the reader's continues (Codex security on #85)
             out.append("the Authorized section contains a code fence; write it as plain Markdown (use `code spans` instead)")
+        if any(re.search(r"\]\((?![^\s()]*\))", x) or "![" in x for x in m.group(1).split("\n")):
+            # a link's title or destination may run onto later lines and an image's alt text isn't shown, so either
+            # could hold a citation and fingerprint a reader never sees (Codex on #85): only [text](url) on one line
+            out.append("the Authorized section has a link with a title, spaces or a line break in its target, or an image; "
+                       "write links as [text](url) on one line")
         if any(re.match(r" {0,3}\[[^\]]*\]:", x) for x in bare):
             # a reference definition is never rendered, so its destination line could hide a TODO that keeps a filled-in
             # prepared handoff exempt as a draft, or a citation (Codex security on #85)
