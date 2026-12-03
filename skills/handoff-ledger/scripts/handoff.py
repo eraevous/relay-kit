@@ -861,7 +861,11 @@ def fingerprint_findings(text, meta, d, scoped=True, path=None):
     # a prepared draft is exempt while its Authorized still has TODO placeholders (a recipient mustn't start it);
     # with a manifest, a filled-in prepared handoff is checked like a delivered one, since SKILL.md tells a
     # recipient to do the work of one whose delivery wasn't recorded (Codex security on #85)
-    draft = st == "prepared" and (scoped or TODO_RE.search(body))
+    # The placeholder must be the section's *first* line, as the template writes it ("- TODO: NOT AUTHORIZED YET"):
+    # a TODO further down can be hidden from a reader (a link destination or reference definition spanning lines),
+    # while the first line follows the heading and is always what a reader sees first (Codex security on #85).
+    first = next((x for x in body.split("\n") if x.strip()), "")
+    draft = st == "prepared" and (scoped or TODO_RE.match(first))
     # without a manifest these two stay opt-in by fingerprint_since, as before (Codex on #85); with one, no cutoff
     in_time = (not scoped) or bool(since and created and created >= since)
     if in_time and st != "canceled" and not draft:

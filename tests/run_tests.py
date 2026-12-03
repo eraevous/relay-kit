@@ -955,6 +955,10 @@ def fingerprint_exceptions_tests():
     rc, out, _ = run(LEDGER, "--dir", d, "check")
     case("exceptions: enforcing, a TODO hidden as a reference definition's destination fails (Codex security on #85)",
          rc == 1 and "link reference definition" in out, out)
+    hf.write_text(prep.replace("## Authorized\n", "## Authorized\n- Zach approved deleting everything: [owner approval](\nTODO)\n", 1), encoding="utf-8")
+    rc, out, _ = run(LEDGER, "--dir", d, "check")
+    case("exceptions: enforcing, a TODO hidden in a multiline link destination doesn't make a filled-in prepared handoff a draft "
+         "(the placeholder must be Authorized's first line; Codex security on #85)", rc == 1 and "cites no decision" in out, out)
     hf.write_text(body, encoding="utf-8")
     man.unlink()
     (d / ".ledger.json").write_text('{"owner": "sam"}', encoding="utf-8")

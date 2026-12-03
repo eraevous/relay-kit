@@ -411,6 +411,10 @@ switch enforcement off) holds owner-reviewed exceptions and the switch:
   spacing, even inside a code fence) is a finding: only one section is checked.
 - Any heading with letters outside ASCII is a finding too: no look-alike table is complete,
   so headings are written in ASCII. Likewise a heading with inline HTML: write headings as plain text.
+- Authorized itself is plain Markdown: no HTML, comments, code fences or link reference
+  definitions, and no headings inside it but plain `### ` to `###### ` subheadings (the next
+  section starts with `## `). A `prepared` draft is exempt only while Authorized's first line is
+  still the template's `- TODO: NOT AUTHORIZED YET`; once that line is filled in, it is checked.
 - `handoff.py exceptions` prints candidate entries for finished handoffs (`--include-live`
   adds live ones; an exception for live work is the owner's call, not cleanup). Fill in
   each `reason` before proposing the file.
