@@ -1050,6 +1050,14 @@ def fingerprint_warnings(text, meta, d):
         if odd:
             out.append(f"the front matter has a line that isn't one of the handoff's own keys ({odd[0].strip()[:40]!r}); "
                        "keep it to 'key: value' lines")
+    if canon(meta.get("status")) not in FINAL:
+        # a live handoff's headings are plain text: links, emphasis, code, escapes and entities let a heading render as
+        # "Authorized" while the check reads other letters, and no tokenizer here can match every renderer (Codex
+        # security on #85, a link with a nested-paren target). Parentheses and other punctuation stay allowed.
+        for line, t in rendered_headings(text):
+            if re.search(r"[\[\]*_`\\<>&~|]", t):
+                out.append(f"the heading {line.strip()[:60]!r} has Markdown markup ([ ] * _ ` \\ < > & ~ |); "
+                           "write headings in a live handoff as plain text")
     if canon(meta.get("status")) not in FINAL and raw_html(text):
         # anywhere in a live handoff, front matter included (a renderer may show it as text): a <style> in Task can hide Authorized's lines from a reader whose renderer keeps
         # raw HTML (Codex security on #85). Finished handoffs aren't acted on; reopening one brings it back under this.
