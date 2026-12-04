@@ -384,6 +384,53 @@ fingerprint and no warning. With `fingerprint_since` set, warnings about what Au
 What a fingerprint proves: the cited line is byte-for-byte the one in the ledger. What it
 doesn't: who wrote that line.
 
+### Exceptions and enforcement (DEC-214's last stage)
+
+`governance/fingerprint-exceptions.json` beside the handoffs folder (a fixed place: a copy
+inside the handoffs folder is ignored, so a records-only change can't add an exception or
+switch enforcement off) holds owner-reviewed exceptions and the switch:
+
+```json
+{"enforce": false,
+ "exceptions": [{"id": "HO-...", "status": "completed", "body_sha256": "<64 hex>", "accepts": ["no-decision"], "reason": "..."}]}
+```
+
+- While the file exists, `fingerprint_since` no longer scopes anything: `created:` and Log
+  times are written by the handoff's writer, so a backdated handoff could skip the check.
+- While the file exists, the decision ledger is always `governance/decisions.jsonl`: a
+  `.ledger.json` `"decisions"` setting is ignored, and a missing ledger is a finding.
+- An exception accepts exactly the findings it lists (`no-decision`, `missing-fp:DEC-…`,
+  `not-adopted:DEC-…`, `not-in-ledger:DEC-…`, `withdrawn:DEC-…`, `fp-mismatch:DEC-…`,
+  `fp-stale:DEC-…`, `html`) for that one handoff, and only while its whole body (front matter,
+  Log and fingerprint lines aside) still has the digest that was reviewed and its status is the
+  one reviewed. Any change voids it. `check` counts
+  excepted findings separately: accepted, not verified.
+- `"enforce": true` turns every unexcepted finding into a problem: `check` fails and `set`
+  refuses. A manifest that can't be read enforces with no exceptions.
+- Enforcing, `check` always compares with history, so a removed or relocated handoff is caught:
+  `--base <revision>` if given, otherwise `origin/main`; with neither it fails closed.
+- A handoff has exactly one Authorized heading, written exactly `## Authorized`. Any other
+  heading that reads "Authorized" (another level, closing hashes, an underline, a list item or block quote, an HTML <h2>, a link, a prefix or suffix, other case or
+  spacing, even inside a code fence) is a finding: only one section is checked.
+- Any heading with letters outside ASCII is a finding too: no look-alike table is complete,
+  so headings are written in ASCII. Likewise a heading with inline HTML: write headings as plain text.
+- The front matter holds only the handoff's own `key: value` lines: a renderer without
+  front-matter support would show anything else (a heading, a grant) as Markdown.
+- A live handoff's headings are plain text: no `[ ] * _ ` \ < > & ~ |` (links, emphasis, code,
+  escapes or entities could make one render as "Authorized" while the check reads other letters).
+- A live handoff has no raw HTML anywhere (a `<style>` in Task could hide Authorized's lines
+  from a reader): only bare placeholders like `<id>` that aren't HTML element names, and autolinks.
+- Authorized itself is plain Markdown: no `<` before a letter (HTML or a comment, even inside
+  backticks: write placeholders as `{id}`; an old handoff's can be excepted as `html`), no code fences, link reference
+  definitions, images, or links other than `[text](url)` on one line, and no headings inside it but plain `### ` to `###### ` subheadings (the next
+  section starts with `## `). A `prepared` draft is exempt only while Authorized's first line is
+  still the template's `- TODO: NOT AUTHORIZED YET`; once that line is filled in, it is checked.
+- `handoff.py exceptions` prints candidate entries for finished handoffs (`--include-live`
+  adds live ones; an exception for live work is the owner's call, not cleanup). Fill in
+  each `reason` before proposing the file.
+- In a shallow clone a fingerprint's commit is written `uncommitted` (blame would name the
+  graft); the hash, which is what `check` compares, is unaffected.
+
 ## Provenance and cross-family review (DEC-237, warn-only)
 
 `check --base REF` reads the outputs new or changed since REF and warns, never fails:

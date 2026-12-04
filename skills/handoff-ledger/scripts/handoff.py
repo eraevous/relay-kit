@@ -271,6 +271,7 @@ ACTOR_RE = re.compile(r"^([\w.:-]+?)(?:#([\w-]+))?(?: for ([\w.:-]+?)(?:#[\w-]+)
 FOR_STATES = {"submitted", "acknowledged", "working", "completed"}   # steps a carrier may record for a party (@3 names)
 FREE_TEXT = {"title", "source"}   # front-matter values that may cite '#NNN'; parse_text keeps those
 REQUIRED = ["id", "title", "from", "to", "created", "status", "source", "last_processed"]
+FRONT_MATTER_KEYS = REQUIRED + ["reply_to", "contract", "touches", "waiting_on", "reserved_for", "reserved_until"]
 SECTIONS = ["Task", "Authorized", "Proposals", "Context", "Expected output", "Limits", "Log"]
 LOG_RE = re.compile(r"^- (\S+) \| ([\w-]+) \| ([^|]+?) \|(?: (.*))?$")
 TODO_RE = re.compile(r"^\s*(?:- )?TODO\b", re.M)
@@ -625,8 +626,27 @@ def problems_in(text, stem, outputs_dir):
 DEC_ID = r"DEC-(?:\d{8}-[0-9A-HJKMNP-TV-Z]{4}|\d{3,})"
 DEC_RE = re.compile(r"\bDEC-(\d{8}-[0-9A-HJKMNP-TV-Z]{4}\b|\d{3,}\b(?!-\w))")
 FP_RE = re.compile(rf"^- Fingerprint: ({DEC_ID}) @ ([0-9a-f]{{7,40}}|uncommitted) sha256:([0-9a-f]{{12,64}})[ \t]*$", re.M)
-AUTH_RE = re.compile(r"^## Authorized[ \t]*\n(.*?)(?=^## |\Z)", re.S | re.M)
+# Trailing whitespace on the heading is any but a newline (U+00A0 too), as parse_text reads headings (Codex on #85)
+AUTH_RE = re.compile(r"^## Authorized[^\S\n]*\n(.*?)(?=^## |\Z)", re.S | re.M)
 _LEDGER_CACHE = {}
+
+
+def authorized_section_body_text(text):
+    """The text with its front matter blanked (same length), as the checks read the body."""
+    if text.startswith("---"):
+        lines = text.split("\n")
+        end = next((i for i in range(1, len(lines)) if lines[i].strip() == "---"), 0)
+        if end:
+            cut = sum(len(x) + 1 for x in lines[:end + 1])
+            return re.sub(r"[^\n]", " ", text[:cut]) + text[cut:]
+    return text
+
+
+def authorized_section(text):
+    """The Authorized section of the body: front matter is masked (same length, so offsets still fit
+    the original text), so a copy of the section hidden in the front matter is never the one checked,
+    digested or fingerprinted (Codex on #85). The heading scan skips front matter the same way."""
+    return AUTH_RE.search(authorized_section_body_text(text))
 
 
 def ledger_setting(d, key):
@@ -637,6 +657,9 @@ def ledger_setting(d, key):
 
 
 def decisions_path(d):
+    if (d.parent / "governance" / EXCEPTIONS_FILE).is_file():   # with a manifest, generation and verification
+        t = trusted_decisions_path(d)                            # read the same trusted ledger (Codex on #85)
+        return t if t.is_file() else None
     rel = ledger_setting(d, "decisions")
     p = (d / rel) if rel else (d.parent / "governance" / "decisions.jsonl")
     return p if p.is_file() else None
@@ -666,6 +689,11 @@ def line_commit(path, n):
     r = subprocess.run(["git", "-C", str(path.parent), "blame", "--porcelain", "-L", f"{n},{n}", "--", path.name],
                        capture_output=True, text=True, encoding="utf-8", timeout=60)
     sha = r.stdout.split(" ", 1)[0] if r.returncode == 0 else ""
+    if "\nboundary\n" in r.stdout:   # a shallow clone's graft looks like the line's author commit; it isn't
+        sh = subprocess.run(["git", "-C", str(path.parent), "rev-parse", "--is-shallow-repository"],
+                            capture_output=True, text=True, encoding="utf-8", timeout=60)
+        if sh.stdout.strip() == "true":
+            return "uncommitted"
     return sha[:12] if re.fullmatch(r"[0-9a-f]{40}", sha) and set(sha) != {"0"} else "uncommitted"
 
 
@@ -689,6 +717,12 @@ def cited_decisions(body):
     return list(dict.fromkeys("DEC-" + x for x in DEC_RE.findall(rest)))
 
 
+def lifecycle_path():
+    """The kit's shared lifecycle resolver, or None in a standalone copy of the skill."""
+    kit = pathlib.Path(__file__).resolve().parents[3]   # a checkout (tools/) or the installed package (relaykit/)
+    return next((x for x in (kit / "tools" / "lifecycle.py", kit / "lifecycle.py") if x.is_file()), None)
+
+
 def withdrawn(path):
     """{DEC-id: (applicability, [closing ids])} for adopted decisions that a later line superseded or
     revoked, by relay-kit's shared lifecycle rules (tools/lifecycle.py), so this check agrees with
@@ -696,8 +730,7 @@ def withdrawn(path):
     by repeating its own id (check_ledgers refuses repeats). Empty when lifecycle.py isn't beside this
     script's kit (a standalone copy of the skill): then only the cited line's own status is checked.
     None when the resolver is there but failed: the caller warns that the check didn't run."""
-    kit = pathlib.Path(__file__).resolve().parents[3]   # a checkout (tools/) or the installed package (relaykit/)
-    lc = next((x for x in (kit / "tools" / "lifecycle.py", kit / "lifecycle.py") if x.is_file()), None)
+    lc = lifecycle_path()
     if not lc:
         return {}
     try:   # a reader, never a gate: if the resolver can't run, the caller says so instead of failing
@@ -728,7 +761,7 @@ def add_fingerprints(text, d):
     """Append a fingerprint for each decision the Authorized section cites and doesn't yet carry.
     Appends only, at the end of the section, so the section still grows by appending (history check)."""
     path = decisions_path(d)
-    m = AUTH_RE.search(text)
+    m = authorized_section(text)
     if not path or not m:
         return text
     body = m.group(1)
@@ -741,25 +774,78 @@ def add_fingerprints(text, d):
     return text[:end] + "\n" + "\n".join(new) + text[end:]
 
 
-def fingerprint_warnings(text, meta, d):
-    """Warnings only (DEC-214 stage 1): a fingerprint that doesn't match, a cited decision that
-    isn't adopted, and (for handoffs created after fingerprint_since) a missing fingerprint."""
-    path = decisions_path(d)
-    m = AUTH_RE.search(text)
-    if not path or not m:
+EXCEPTIONS_FILE = "fingerprint-exceptions.json"   # in <records>/governance/, never in the handoffs folder (DEC-20261203-CGNZ)
+_EXCEPTED = []   # "<id>: <key>" for each finding an exception accepted in this run; `check` reports the count
+
+
+def exceptions_manifest(d):
+    """The reviewed exception list and the enforcement switch, or None when there is none.
+
+    It lives at <records>/governance/fingerprint-exceptions.json, a fixed place outside the handoffs
+    folder, so a records-only change (handoffs/, which may merge without the owner) can neither add an
+    exception nor turn enforcement off. Shape:
+        {"enforce": false,
+         "exceptions": [{"id": "HO-...", "status": "completed", "body_sha256": "<64 hex>", "accepts": ["no-decision"], "reason": "..."}]}
+    A present manifest also ends the date scoping (created/moved after fingerprint_since): a writer
+    controls those dates, so a backdated handoff could otherwise skip the check (Kate on HO-RK-20261203-TBDM).
+    An unreadable manifest is treated as enforcing with no exceptions, so breaking it can't switch the check off."""
+    f = d.parent / "governance" / EXCEPTIONS_FILE
+    if not f.is_file():
+        return None
+    try:
+        m = json.loads(f.read_text(encoding="utf-8"))
+        ex = {e["id"]: e for e in m.get("exceptions", [])}
+        return {"enforce": m.get("enforce") is True, "exceptions": ex, "error": None}
+    except (ValueError, KeyError, TypeError, AttributeError) as e:
+        return {"enforce": True, "exceptions": {}, "error": f"{type(e).__name__}: {e}"}
+
+
+def body_digest(text):
+    """What an exception is bound to: the whole handoff body (every section that defines the work, not only
+    Authorized: Task, Expected output and Limits can widen it; Codex security on #85), without the front matter,
+    the Log section and fingerprint lines (the tool writes those, each with its newline). Everything else is hashed
+    exactly, blank lines and spacing included: they change how Markdown renders (Codex security on #85). 64 hex."""
+    body = text
+    if text.startswith("---"):
+        lines = text.split("\n")
+        end = next((i for i in range(1, len(lines)) if lines[i].strip() == "---"), 0)
+        if end:
+            body = "\n".join(lines[end + 1:])
+    body = re.sub(r"^## Log[^\S\n]*\n.*?(?=^## |\Z)", "", body, flags=re.S | re.M)
+    body = re.sub(FP_RE.pattern + r"\n?", "", body, flags=re.M)
+    return hashlib.sha256(body.encode("utf-8")).hexdigest()
+
+
+def trusted_decisions_path(d):
+    """With a manifest, the ledger is always <records>/governance/decisions.jsonl: a handoffs-folder
+    setting (.ledger.json "decisions") could otherwise point the check at nothing, or at a ledger the
+    handoff's writer controls (Codex on #85)."""
+    return d.parent / "governance" / "decisions.jsonl"
+
+
+def fingerprint_findings(text, meta, d, scoped=True, path=None):
+    """[(key, message)] for one handoff's Authorized section. Keys are stable ("no-decision",
+    "missing-fp:DEC-001", one per decision) so an exception can name exactly what it accepts.
+    scoped=False drops the fingerprint_since date scoping and reads the trusted ledger (used when
+    a manifest is present)."""
+    path = path or (decisions_path(d) if scoped else trusted_decisions_path(d))
+    if not path or not path.is_file():
+        return []
+    m = authorized_section(text)
+    if not m:
         return []
     idx, out, body = decision_index(path), [], m.group(1)
     for dec, _, digest in FP_RE.findall(body):
         entries = idx.get(dec, [])
         hit = [i for i, e in enumerate(entries) if e[1].startswith(digest)]
         if not hit:
-            out.append(f"warning: the fingerprint for {dec} matches no line of it in the decision ledger "
-                       "(the line changed, or the fingerprint was mistyped); re-read the decision and re-cite it")
+            out.append((f"fp-mismatch:{dec}", f"the fingerprint for {dec} matches no line of it in the decision ledger "
+                        "(the line changed, or the fingerprint was mistyped); re-read the decision and re-cite it"))
         elif hit[-1] != len(entries) - 1:
-            out.append(f"warning: {dec} has a newer line than the one fingerprinted (now '{entries[-1][2]}'); "
-                       "re-read it and check this handoff still holds")
+            out.append((f"fp-stale:{dec}", f"{dec} has a newer line than the one fingerprinted (now '{entries[-1][2]}'); "
+                        "re-read it and check this handoff still holds"))
     cited = cited_decisions(body)
-    since = parse_utc(ledger_setting(d, "fingerprint_since") or "")
+    since = parse_utc(ledger_setting(d, "fingerprint_since") or "") if scoped else None
     created = parse_utc(meta.get("created", ""))
     # DEC-214 item 4: warnings about what a handoff cites apply to handoffs created or moved after the
     # change shipped (fingerprint_since), never to old, append-only ones. No fingerprint_since: all.
@@ -768,29 +854,290 @@ def fingerprint_warnings(text, meta, d):
     for dec in cited if in_scope else []:
         entries = idx.get(dec)
         if not entries:
-            out.append(f"warning: Authorized cites {dec}, which isn't in the decision ledger")
+            out.append((f"not-in-ledger:{dec}", f"Authorized cites {dec}, which isn't in the decision ledger"))
         elif entries[-1][2] != "adopted":
-            out.append(f"warning: Authorized cites {dec}, whose status is '{entries[-1][2]}', not adopted")
+            out.append((f"not-adopted:{dec}", f"Authorized cites {dec}, whose status is '{entries[-1][2]}', not adopted"))
     # only while the work is live: a finished handoff acted on what stood when it ran
     gone = withdrawn(path) if cited and in_scope and canon(meta.get("status")) not in FINAL else {}
     if gone is None:
-        out.append("warning: the decision lifecycle check couldn't run (tools/lifecycle.py failed), so a superseded "
-                   "or revoked decision wouldn't be flagged; run `python3 tools/check_ledgers.py` to see why")
+        out.append(("lifecycle-failed", "the decision lifecycle check couldn't run (tools/lifecycle.py failed), so a superseded "
+                    "or revoked decision wouldn't be flagged; run `python3 tools/check_ledgers.py` to see why"))
     for dec in cited:
         if gone and dec in gone:
             how, by = gone[dec]
-            out.append(f"warning: Authorized cites {dec}, which is {how} by {', '.join(by)}; "
-                       f"re-read {by[-1]} and cite it if it still authorizes this work")
-    if since and created and created >= since and canon(meta.get("status")) not in ("prepared", "canceled"):
+            out.append((f"withdrawn:{dec}", f"Authorized cites {dec}, which is {how} by {', '.join(by)}; "
+                        f"re-read {by[-1]} and cite it if it still authorizes this work"))
+    st = canon(meta.get("status"))
+    # a prepared draft is exempt while its Authorized still has TODO placeholders (a recipient mustn't start it);
+    # with a manifest, a filled-in prepared handoff is checked like a delivered one, since SKILL.md tells a
+    # recipient to do the work of one whose delivery wasn't recorded (Codex security on #85)
+    # The placeholder must be the section's *first* line, as the template writes it ("- TODO: NOT AUTHORIZED YET"):
+    # a TODO further down can be hidden from a reader (a link destination or reference definition spanning lines),
+    # while the first line follows the heading and is always what a reader sees first (Codex security on #85).
+    first = next((x for x in body.split("\n") if x.strip()), "")
+    draft = st == "prepared" and (scoped or TODO_RE.match(first))
+    # without a manifest these two stay opt-in by fingerprint_since, as before (Codex on #85); with one, no cutoff
+    in_time = (not scoped) or bool(since and created and created >= since)
+    if in_time and st != "canceled" and not draft:
         have = {f[0] for f in FP_RE.findall(body)}
         missing = [dec for dec in cited if dec not in have and idx.get(dec)]
-        if missing:
-            out.append("warning: no fingerprint for " + ", ".join(missing) + "; the next `set` adds it, "
-                       f"or run `handoff.py fingerprint {missing[0]}` and paste the line under Authorized")
+        for dec in missing:   # one key per decision, so fixing one doesn't void an exception for the rest (Codex on #85)
+            out.append((f"missing-fp:{dec}", f"no fingerprint for {dec}; the next `set` adds it, "
+                        f"or run `handoff.py fingerprint {dec}` and paste the line under Authorized"))
         if not cited:
-            out.append("warning: Authorized cites no decision (DEC-NNN), so a reader can't check it against the ledger; "
-                       "record Zach's words as a decision and cite it")
+            out.append(("no-decision", "Authorized cites no decision (DEC-NNN), so a reader can't check it against the ledger; "
+                        "record Zach's words as a decision and cite it"))
     return out
+
+
+ATX_RE = re.compile(r"^ {0,3}#{1,6}(?:[^\S\n]+(.*?))?(?:[^\S\n]+#+)?[^\S\n]*$")
+CONTAINER_RE = re.compile(r"^(?:[^\S\n]*(?:>|(?:[-*+]|\d{1,9}[.)])(?=[^\S\n]|$|>)))*[^\S\n]*")   # nested quote/list markers; '>' needs no space (Codex on #85)
+HTML_H_RE = re.compile(r"<h[1-6]\b[^>]*>(.*?)</h[1-6]\s*>", re.I | re.S)
+SETEXT_RE = re.compile(r"^ {0,3}(?:=+|-+)[^\S\n]*$")
+# Latin look-alikes a reader would see as the ASCII letter (Cyrillic, Greek, a few small capitals)
+CONFUSABLE = str.maketrans("аеорсіјԁսхуһԛԝѕɑοαιεριτυνκηχϲᴀᴅᴇɪᴏᴛᴜᴢʀ",
+                           "aeopcijduxyhqwsaoaieeptuvknxcadeiotuzr")
+
+
+def heading_letters(t, strip=True):
+    """The letters a reader sees in a heading's text: HTML character references decoded, tags and
+    Markdown links/emphasis/escapes reduced to their text, invisible format characters dropped,
+    NFKC, look-alike letters mapped to ASCII, case folded, then letters only. So `**Authorized**`,
+    `Author&#105;zed`, `Auth\u200borized` and a Cyrillic `а` all read "authorized" (Codex on #85)."""
+    import html, unicodedata
+    t = t or ""
+    if strip:
+        # a backslash escape is literal text, never markup: make it a reference before tags are removed,
+        # so `\<Authorized\>` stays visible (Codex security on #85)
+        t = re.sub(r"\\([!-/:-@\[-`{-~])", lambda m: f"&#{ord(m.group(1))};", t)
+        t = re.sub(r"!?\[([^\]]*)\](?:\([^)]*\)|\[[^\]]*\])", r"\1", t)   # [text](url), [text][ref], [text][], ![alt](src)
+        t = re.sub(r"<[^>]*>", "", t)
+    for _ in range(2):   # one level of references renders; a second catches &amp;#105; shown literally as well
+        t = html.unescape(t)
+    t = "".join(c for c in unicodedata.normalize("NFKC", t) if unicodedata.category(c) != "Cf")
+    t = unicodedata.normalize("NFKD", t.casefold().translate(CONFUSABLE))
+    return "".join(c for c in t if c.isascii() and c.isalpha())
+
+
+def reads_authorized(letters):
+    """A heading counts if its letters *contain* "authori" (Authorized, Authorised, Authorization,
+    "Authorized grant", a reference label glued on...): containment, not equality, so a suffix or
+    prefix can't make a heading escape (Codex on #85, eighth variant). Over-broad on purpose: only one
+    such heading is allowed, and it must be the canonical one."""
+    return "authori" in letters
+
+
+def rendered_headings(text):
+    """(line as written, heading text) for every line a Markdown reader could take for a heading: ATX
+    at any level with or without closing hashes, setext, inside list items or block quotes, and HTML
+    h1-h6 (which may span lines). Code fences are *not* skipped: parse_text, the digest and the history
+    check don't skip them either, so a fence could otherwise hide a section from one reader and not the
+    other (Codex on #85). Front matter is skipped: it isn't rendered."""
+    lines = text.split("\n")
+    if lines and lines[0].strip() == "---":   # front matter's closing --- is no setext underline
+        end = next((i for i in range(1, len(lines)) if lines[i].strip() == "---"), 0)
+        lines = [""] * (end + 1) + lines[end + 1:]
+    bare = [CONTAINER_RE.sub("", x) for x in lines]   # list items and block quotes render headings too (Codex security on #85)
+    out = []
+    for i, (line, b) in enumerate(zip(lines, bare)):
+        m = ATX_RE.match(b)
+        if m:
+            out.append((line, m.group(1) or ""))
+        elif b.strip() and i + 1 < len(lines) and (SETEXT_RE.match(bare[i + 1]) or SETEXT_RE.match(lines[i + 1])):   # a lone '-' is an underline, not an empty list item (Codex on #85)
+            j = i   # a setext heading is the whole paragraph above the underline (Codex on #85)
+            while j > 0 and bare[j - 1].strip() and not ATX_RE.match(bare[j - 1]) and not SETEXT_RE.match(bare[j - 1]):
+                j -= 1
+            out.append((line, " ".join(x.strip() for x in bare[j:i + 1])))
+    for h in HTML_H_RE.finditer("\n".join(lines)):   # over the whole text: an HTML heading may span lines (Codex on #85)
+        out.append((" ".join(h.group(0).split()), h.group(1)))
+    return out
+
+
+def authorized_headings(text):
+    """Every rendered heading whose letters read like "Authorized", as written. A quoted example
+    heading inside a code fence counts too; quote it as text instead."""
+    # both readings: markup reduced to its text (catches `Auth<b>ori</b>zed`), and nothing removed at all
+    # (so no stripping rule can ever delete a heading's letters out of sight)
+    return [line for line, t in rendered_headings(text)
+            if reads_authorized(heading_letters(t)) or reads_authorized(heading_letters(t, strip=False))]
+
+
+def non_ascii_headings(text):
+    """Rendered headings with a letter outside ASCII (after decoding references and NFKC). No look-alike
+    table can be complete (Codex on #85 found Cyrillic Н after А was mapped), so under a manifest such
+    a heading is refused outright rather than guessed at."""
+    import html, unicodedata
+    out = []
+    for line, t in rendered_headings(text):
+        t = unicodedata.normalize("NFKC", html.unescape(html.unescape(t)))
+        if any(not c.isascii() and unicodedata.category(c).startswith("L") for c in t):
+            out.append(line)
+    return out
+
+
+# HTML element names: a tag with one of these names, any attributes, a closing tag, a comment or a processing
+# instruction is markup a raw-HTML renderer acts on (Codex security on #85)
+HTML_ELEMENTS = set("""a abbr acronym address applet area article aside audio b base basefont bdi bdo bgsound big blink blockquote body br
+button canvas caption center cite code col colgroup data datalist dd del details dfn dialog dir div dl dt em embed fieldset figcaption
+figure font footer form frame frameset h1 h2 h3 h4 h5 h6 head header hgroup hr html i iframe image img input ins isindex kbd keygen
+label legend li link listing main map mark marquee math menu menuitem meta meter multicol nav nextid nobr noembed noframes noscript
+object ol optgroup option output p param picture plaintext portal pre progress q rb rp rt rtc ruby s samp script search section select
+slot small source spacer span strike strong style sub summary sup svg table tbody td template textarea tfoot th thead time title tr
+track tt u ul var video wbr xmp""".split())
+AUTOLINK = re.compile(r"<[A-Za-z][A-Za-z0-9+.-]{1,31}:[^\s<>]*>|<[^\s<>@]+@[^\s<>]+>")
+TAG = re.compile(r"<[A-Za-z!?/][^<>\n]*>?")
+def raw_html(text):
+    """Tags a raw-HTML renderer would act on: anything but a bare lowercase <placeholder> that isn't an HTML element
+    name, and Markdown autolinks. So `<id>` and `<cwd-slug>` pass; `<style>`, `<span hidden>`, `</x>`, `<!--` don't."""
+    out = []
+    for t in TAG.findall(AUTOLINK.sub("", text)):
+        m = re.fullmatch(r"<([a-z][a-z0-9-]*)>", t)
+        if not (m and m.group(1) not in HTML_ELEMENTS):
+            out.append(t)
+    return out
+
+
+def fingerprint_warnings(text, meta, d):
+    """DEC-214: warnings until the owner turns enforcement on in governance/fingerprint-exceptions.json
+    ("enforce": true, the last stage, DEC-20261203-CGNZ); then problems, which fail `check` and refuse `set`.
+    A finding the manifest's reviewed exception for this handoff accepts is counted, not reported,
+    and only while the handoff's Authorized section still has the digest that was reviewed."""
+    man = exceptions_manifest(d)
+    if man is None:
+        return ["warning: " + msg for _, msg in fingerprint_findings(text, meta, d)]
+    found = fingerprint_findings(text, meta, d, scoped=False)
+    hid = meta.get("id", "")
+    ex = man["exceptions"].get(hid)
+    m = authorized_section(text)
+    out = []
+    heads = authorized_headings(text)
+    if len(heads) > 1:   # any spelling a Markdown reader takes for Authorized; only the first is checked (Codex security on #85)
+        out.append("more than one '## Authorized' section; only the first is checked, so a handoff may have exactly one")
+    elif heads and heads[0] != "## Authorized":
+        out.append(f"the Authorized heading is written '{heads[0]}'; write it exactly '## Authorized' so the check reads it")
+    # Any '<' followed by a letter, '/', '!' or '?' in Authorized is a finding, code spans included: whether a backtick
+    # opens a span depends on links, escapes and pairing across lines, and every partial reading Codex found a way
+    # around (#85). It is a keyed finding, so the owner's reviewed exception can accept it for an old handoff
+    # (bound to the digest, like the rest); new handoffs write placeholders as {id}.
+    if m and re.search(r"<[A-Za-z/!?]", m.group(1)):
+        found.append(("html", "the Authorized section contains '<' before a letter (an HTML tag or comment, even in "
+                      "backticks), which can hide text from a reader; write placeholders as {id}"))
+    if m:
+        # The check's section ends only at a line starting "## ". Any other heading a reader takes as ending it
+        # ("# x", "##<tab>x", a setext or quoted heading) would leave text the reader sees outside Authorized still
+        # checked, so only plain "### " to "###### " subheadings may sit inside (Codex security on #85). The body
+        # is read after a blank line so a leading "---" isn't taken for front matter.
+        for line, _ in rendered_headings("\n" + m.group(1)):
+            if not re.match(r"#{3,6} \S", line):
+                out.append(f"the Authorized section contains the heading {line.strip()!r}; inside Authorized use only "
+                           "'### ' subheadings, and start the next section with '## '")
+        bare = [CONTAINER_RE.sub("", x) for x in m.group(1).split("\n")]
+        if any(re.match(r" {0,3}(?:`{3,}|~{3,})", x) for x in bare):
+            # a fence can hold a "## " line that ends the check's section while the reader's continues (Codex security on #85)
+            out.append("the Authorized section contains a code fence; write it as plain Markdown (use `code spans` instead)")
+        if any(re.search(r"\]\((?![^\s()]*\))", x) or "![" in x for x in m.group(1).split("\n")):
+            # a link's title or destination may run onto later lines and an image's alt text isn't shown, so either
+            # could hold a citation and fingerprint a reader never sees (Codex on #85): only [text](url) on one line
+            out.append("the Authorized section has a link with a title, spaces or a line break in its target, or an image; "
+                       "write links as [text](url) on one line")
+        if any(re.match(r" {0,3}\[[^\]]*\]:", x) or "]:" in x or x.count("[") != x.count("]") for x in bare):
+            # also "]:" anywhere and a bracket left open on a line: a reference label may span lines (Codex on #85)
+            # a reference definition is never rendered, so its destination line could hide a TODO that keeps a filled-in
+            # prepared handoff exempt as a draft, or a citation (Codex security on #85)
+            out.append("the Authorized section contains a link reference definition ([label]: ...), which isn't shown "
+                       "to a reader; write links inline")
+    if re.search("[\r\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029]", text):
+        # the checks split lines on \n only; parse_text and some readers also split on these, so a heading or grant
+        # could sit inside what the check reads as one front-matter value (Codex security on #85)
+        out.append("the handoff contains a line separator other than a newline (CR, VT, FF, NEL, U+2028 or similar); "
+                   "save it with plain \\n line endings")
+    if text.startswith("---"):
+        # a renderer without front-matter support shows these lines as Markdown, so a "## Authorized" or a grant
+        # hidden there would be read but never checked (Codex security on #85): only the tool's own keys, one per line
+        fl = text.split("\n")
+        end = next((i for i in range(1, len(fl)) if fl[i].strip() == "---"), 0)
+        odd = [x for x in fl[1:end] if x.strip() and not re.match(rf"(?:{'|'.join(FRONT_MATTER_KEYS)}):(?: |$)", x)]
+        if odd:
+            out.append(f"the front matter has a line that isn't one of the handoff's own keys ({odd[0].strip()[:40]!r}); "
+                       "keep it to 'key: value' lines")
+    if canon(meta.get("status")) not in FINAL:
+        # a live handoff's headings are plain text: links, emphasis, code, escapes and entities let a heading render as
+        # "Authorized" while the check reads other letters, and no tokenizer here can match every renderer (Codex
+        # security on #85, a link with a nested-paren target). Parentheses and other punctuation stay allowed.
+        for line, t in rendered_headings(text):
+            if re.search(r"[\[\]*_`\\<>&~|]", t):
+                out.append(f"the heading {line.strip()[:60]!r} has Markdown markup ([ ] * _ ` \\ < > & ~ |); "
+                           "write headings in a live handoff as plain text")
+    if canon(meta.get("status")) not in FINAL and raw_html(text):
+        # anywhere in a live handoff, front matter included (a renderer may show it as text): a <style> in Task can hide Authorized's lines from a reader whose renderer keeps
+        # raw HTML (Codex security on #85). Finished handoffs aren't acted on; reopening one brings it back under this.
+        out.append(f"the handoff contains raw HTML ({', '.join(sorted(set(raw_html(text)))[:3])}), "
+                   "which can hide text from a reader; write plain Markdown (placeholders as <name> or {name})")
+    if re.search(r"<h[1-6][\s>/]", authorized_section_body_text(text), re.I):   # HTML headings can't be read reliably
+        out.append("the handoff contains an HTML heading (<h1>-<h6>); write headings in Markdown")   # without a full parser (Codex on #85)
+    for line, t in rendered_headings(text):   # markup can't be read reliably without a full HTML parser (Codex on #85)
+        if re.search(r"<[A-Za-z!/?]", t) or (re.search(r"<[A-Za-z!/?]", line) and not HTML_H_RE.fullmatch(line.strip())):
+            out.append(f"the heading {line.strip()!r} contains inline HTML; write headings as plain text")
+    for line in non_ascii_headings(text):
+        out.append(f"the heading {line.strip()!r} has letters outside ASCII; write headings in ASCII so none can pass for another")
+    if m and lifecycle_path() is None:   # fail closed: without the resolver a revoked decision would pass (Codex security on #85)
+        out.append("the kit's lifecycle resolver (tools/lifecycle.py) isn't beside this script, so revoked or superseded "
+                   "decisions can't be checked; run the check from a relay-kit checkout or the installed package")
+    if m and not trusted_decisions_path(d).is_file():
+        out.append(f"governance/{EXCEPTIONS_FILE} exists but governance/decisions.jsonl doesn't, so nothing under Authorized can be checked")
+    if man["error"]:
+        out.append(f"governance/{EXCEPTIONS_FILE} can't be read ({man['error']}), so no exception applies")
+    if ex and found:
+        if (ex.get("body_sha256") == body_digest(text)
+                and canon(str(ex.get("status", ""))) == canon(meta.get("status"))):   # status too: an exception for finished
+            # work mustn't follow the handoff back into live work (Codex security on #85)
+            accepted = set(ex.get("accepts", []))
+            _EXCEPTED.extend(f"{hid}: {k}" for k, _ in found if k in accepted)
+            found = [(k, msg) for k, msg in found if k not in accepted]
+        elif not re.fullmatch(r"[0-9a-f]{64}", str(ex.get("body_sha256", ""))):
+            out.append(f"the exception for {hid} in governance/{EXCEPTIONS_FILE} has no full body_sha256 (an older or short "
+                       "digest); regenerate it (`handoff.py exceptions`) for the owner to review again")
+        else:
+            out.append(f"the exception for {hid} in governance/{EXCEPTIONS_FILE} was reviewed against a different "
+                       "handoff (its body or status changed since), so it no longer applies; cite an adopted decision, "
+                       "or ask the owner to review the exception again")
+    out += [msg for _, msg in found]
+    prefix = "fingerprint (enforced): " if man["enforce"] else "warning: "
+    return [prefix + x for x in out]
+
+
+def exception_entries(d, final_only=True):
+    """Candidate exceptions for every handoff with fingerprint findings (date scoping off), for an
+    owner-reviewed governance/fingerprint-exceptions.json. Live handoffs are left out unless asked:
+    an exception for live work is a decision for the owner, not cleanup (Kate on HO-RK-20261203-TBDM)."""
+    out = []
+    for p in sorted(d.glob("HO-*.md")) + archived_handoffs(d):
+        text = p.read_text(encoding="utf-8")
+        try:
+            meta = parse_text(text, p.stem)[0]
+        except Refused:
+            continue
+        found = fingerprint_findings(text, meta, d, scoped=False)
+        m = authorized_section(text)
+        if m and re.search(r"<[A-Za-z/!?]", m.group(1)):   # the "html" finding fingerprint_warnings adds
+            found.append(("html", ""))
+        if not found or not m or (final_only and canon(meta.get("status")) not in FINAL):
+            continue
+        out.append({"id": meta.get("id", p.stem), "status": meta.get("status"),
+                    "body_sha256": body_digest(text),
+                    "accepts": sorted({k for k, _ in found}), "reason": ""})
+    return out
+
+
+def archived_handoffs(d):
+    """Handoffs in subfolders of the handoffs folder (an archive), not its outputs/ folder; history_problems
+    treats them as handoffs too."""
+    return [q for q in sorted(d.rglob("HO-*.md")) if q.parent != d and q.relative_to(d).parts[0] != "outputs"
+            and re.match(rf"^{ID_PAT}\.md$", q.name) and not q.is_symlink()]
+
+
+def cmd_exceptions(a):
+    print(json.dumps({"enforce": False, "exceptions": exception_entries(a.dir, not a.include_live)}, indent=1))
 
 
 def cmd_fingerprint(a):
@@ -1015,7 +1362,10 @@ def cmd_set(a):
     with Lock(a.dir.resolve()):
         text = p.read_text(encoding="utf-8")
         digest = hashlib.sha256(text.encode()).hexdigest()
-        problems, meta, log = problems_in(text, p.stem, a.dir / "outputs")
+        # judge the file as this `set` will leave its fingerprints: it fills missing ones itself, so an
+        # enforced missing-fp must not refuse the very step that fixes it (Codex on #85); the result is re-checked below
+        fills = not is_note and a.state not in ("prepared", "canceled")
+        problems, meta, log = problems_in(add_fingerprints(text, a.dir) if fills else text, p.stem, a.dir / "outputs")
         problems = [x for x in problems if not x.startswith("warning:")]   # warnings never block
         if problems:
             raise Refused("the file has problems; fix them first (or record 'blocked' by hand):\n  " + "\n  ".join(problems))
@@ -1354,9 +1704,26 @@ def stale_format_warnings(d, files):
 
 
 def cmd_check(a):
-    total, ids = [], {}
+    total, ids, per_file = [], {}, []
+    if exceptions_manifest(a.dir) is not None and (pathlib.Path(a.dir).is_symlink() or not pathlib.Path(a.dir).is_dir()):
+        # fail closed: the walk below lists only a link's target, and a missing folder lists nothing, so a handoffs
+        # folder replaced by a link or deleted would pass with nothing checked (Codex security on #85)
+        print(f"PROBLEM {shown(str(a.dir))}: the handoffs folder is missing or a symlink; it must be a folder of its own")
+        sys.exit(1)
     files = sorted(a.dir.glob("HO-*.md"))
     total += stale_format_warnings(a.dir, files)
+    man = exceptions_manifest(a.dir)
+    if man is not None and man["enforce"] and not a.base:
+        # enforcing needs history: a handoff deleted, or edited out of being one (no status line) and moved, can't be told
+        # from one that never existed without a baseline (Codex security on #85). Default to the shared main branch;
+        # with none, fail closed rather than pass on an unbaselined tree
+        ok = subprocess.run(["git", "-C", str(a.dir), "rev-parse", "--verify", "--quiet", "origin/main"],
+                            capture_output=True, text=True, encoding="utf-8").returncode == 0
+        if ok:
+            a.base = "origin/main"
+        else:
+            total.append(f"enforcing needs a history baseline to catch removed handoffs, and there's no origin/main here; "
+                         "run check with --base <revision>")
     if a.base:
         total += history_problems(a.dir, a.base)
         total += output_warnings(a.dir, a.base)
@@ -1366,16 +1733,65 @@ def cmd_check(a):
             problems.append(f"duplicate id with {ids[meta['id']]}")
         if meta:
             ids[meta.get("id")] = p.name
-        total += [f"{p.name}: {x}" for x in problems]
+        per_file += [(x.startswith("warning: "), f"{p.name}: {x.removeprefix('warning: ')}") for x in problems]
+    if exceptions_manifest(a.dir) is not None:   # archiving a handoff must not take it out of enforcement (Codex on #85)
+        for p in archived_handoffs(a.dir):   # every per-file rule, so status must agree with the log (Codex on #85)
+            problems, meta, _ = problems_in(p.read_text(encoding="utf-8"), p.stem, a.dir / "outputs")
+            per_file += [(x.startswith("warning: "), f"{p.relative_to(a.dir).as_posix()}: {x.removeprefix('warning: ')}")
+                         for x in problems]
+        # without --base too: a link (to a file or a whole folder) would drop handoffs from the checks above, since
+        # rglob and archived_handoffs don't follow them; so any link in the handoffs folder outside outputs/ is a problem
+        # (Codex on #85: a file link, then a symlinked archive folder)
+        for root, dirs, names in os.walk(a.dir, followlinks=False):
+            for n in sorted(dirs + names):
+                q = pathlib.Path(root) / n
+                rel = q.relative_to(a.dir)
+                if q.is_symlink() and rel.parts[0] != "outputs":
+                    per_file.append((False, f"{rel.as_posix()}: is a symlink; the handoffs folder holds files and folders of its own"))
+                elif q.is_file() and rel.parts[0] == "outputs":
+                    # outputs/ isn't checked, so a handoff moved there would drop out (Codex security on #85). A handoff
+                    # opens with front matter holding its id and status; an output that only quotes one (a review
+                    # report with a "## Authorized" example, say) doesn't (Codex on #85)
+                    try:
+                        out_text = q.read_bytes().decode("utf-8", "replace")
+                    except OSError:
+                        continue
+                    fm = re.match(r"---[^\S\n]*\n(.*?)\n---[^\S\n]*(?:\n|$)", out_text, re.S)
+                    if fm and re.search(rf"^[^\S\n]*id[^\S\n]*:[^\S\n]*['\"]?{ID_PAT}\b", fm.group(1), re.M) \
+                            and re.search(r"^[^\S\n]*status[^\S\n]*:", fm.group(1), re.M):
+                        per_file.append((False, f"{rel.as_posix()}: is a handoff (front matter with an id and status) inside "
+                                                "outputs/, which isn't checked; handoffs live outside outputs/"))
+                elif q.is_file() and rel.parts[0] != "outputs" and not re.match(rf"^{ID_PAT}\.md$", n):
+                    # a handoff renamed out of the HO-*.md pattern would drop out of every check above; --base catches
+                    # it, but it's optional, so a file that still reads as a handoff is a problem here (Codex on #85)
+                    try:
+                        head = q.read_bytes().decode("utf-8", "replace")   # the whole file: padding could push id: past any cutoff (Codex on #85)
+                    except OSError:
+                        continue
+                    # any id line that names a handoff counts, quoted or with a trailing comment as parse_text allows
+                    # (Codex on #85): a file that merely mentions one in prose is rare outside outputs/, and safer flagged
+                    hm = re.search(rf"^[^\S\n]*id[^\S\n]*:[^\S\n]*['\"]?({ID_PAT})\b", head, re.M)
+                    if hm:
+                        per_file.append((False, f"{rel.as_posix()}: holds handoff {hm.group(1)} but isn't named {hm.group(1)}.md"))
+    # A path is the writer's: severity is decided before it is prefixed (above), and a path that could
+    # pass for a severity marker or a second line is refused outright (Codex on #85: 'archive: warning: /').
+    for q in sorted(a.dir.rglob("HO-*.md")):
+        rel = q.relative_to(a.dir).as_posix()
+        if any(c in rel for c in ":\n\r"):
+            per_file.append((False, f"{rel!r}: a handoff path may not contain ':' or a line break"))
     if (a.dir / LOCK).exists():
         total.append(f"{LOCK} exists: an update is running or was interrupted")
     warnings = [x for x in total if ": warning: " in x]
     total = [x for x in total if ": warning: " not in x]
+    warnings = [w.replace(": warning: ", ": ", 1) for w in warnings] + [x for warn, x in per_file if warn]
+    total += [x for warn, x in per_file if not warn]
     for w in warnings:
-        print("WARNING", shown(w.replace(": warning: ", ": ", 1)))
+        print("WARNING", shown(w))
     for t in total:
         print("PROBLEM", shown(t))
-    print(f"{len(files)} handoff(s), {len(total)} problem(s)" + (f", {len(warnings)} warning(s)" if warnings else ""))
+    print(f"{len(files)} handoff(s), {len(total)} problem(s)" + (f", {len(warnings)} warning(s)" if warnings else "")
+          + (f", {len(_EXCEPTED)} fingerprint finding(s) excepted by governance/{EXCEPTIONS_FILE} (accepted, not verified)"
+             if _EXCEPTED else ""))
     sys.exit(1 if total else 0)
 
 
@@ -1423,6 +1839,9 @@ def main():
     l.add_argument("--status", choices=STATES + sorted(OLD_NAMES), help="@2 names match their @3 equivalents")
     f = sub.add_parser("fingerprint", help="print the fingerprint line for decisions (DEC-214), to paste under ## Authorized")
     f.add_argument("ids", nargs="+", metavar="DEC-NNN")
+    x = sub.add_parser("exceptions", help="print candidate fingerprint exceptions (finished handoffs) for the owner to review "
+                                          "into governance/fingerprint-exceptions.json")
+    x.add_argument("--include-live", action="store_true", help="also list live handoffs (each is a call for the owner)")
     c = sub.add_parser("check")
     c.add_argument("--base", help="git revision: also check no handoff was removed or had its header or earlier log lines changed")
     a = ap.parse_args()
@@ -1433,7 +1852,8 @@ def main():
         for n_ in (where, note):
             if n_:
                 print(f"note: {n_}", file=sys.stderr)
-        {"new": cmd_new, "set": cmd_set, "note": cmd_set, "list": cmd_list, "check": cmd_check, "fingerprint": cmd_fingerprint}[a.cmd](a)
+        {"new": cmd_new, "set": cmd_set, "note": cmd_set, "list": cmd_list, "check": cmd_check, "fingerprint": cmd_fingerprint,
+         "exceptions": cmd_exceptions}[a.cmd](a)
     except Refused as e:
         sys.exit(shown(f"refused: {e}"))
 
