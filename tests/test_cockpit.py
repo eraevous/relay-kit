@@ -1,4 +1,4 @@
-"""Tests for tools/cockpit.py (relay-kit/cockpit@14). Standard library only; synthetic data only.
+"""Tests for tools/cockpit.py (relay-kit/cockpit@15). Standard library only; synthetic data only.
 
 Run alone with `python3 -m unittest discover -s tests`, or as part of tests/run_tests.py, which
 reports each test by the first line of its docstring ("cockpit: ...")."""
@@ -158,7 +158,7 @@ class CockpitTests(unittest.TestCase):
     def test_page_builds(self):
         """cockpit: the page builds self-contained, with every surface, and its data matches cockpit.json"""
         data, page, js = self.build()
-        self.assertEqual(json.loads(js)["schema"], "relay-kit/cockpit@14")
+        self.assertEqual(json.loads(js)["schema"], "relay-kit/cockpit@15")
         for sid in ("overview", "intake", "questions", "choices", "topology", "budget", "lanes", "run", "review", "prs", "status", "actions", "coordination"):
             self.assertIn(f'id="{sid}"', page)
         for bad in ("<link", "src=\"http", "src='http", "@import", "url(http"):
@@ -463,6 +463,27 @@ class CockpitTests(unittest.TestCase):
         self.assertIn(f'{data["counts"]["authorized_in_progress"]} of {n}</b>', dials)  # the one dial, against its scale
         self.assertEqual(dials.count("g-needle"), 1)
 
+    def test_plain_labels(self):
+        """cockpit: rule codes, drift flags and family read as plain words, with the code kept in a title attribute (PC6Y item 5)"""
+        data, page, _ = self.build()
+        dials = page[page.index('<div class="dials">'):page.index('</div>', page.index('<div class="dials">'))]
+        self.assertIn("<span>going stale or challenged</span>", dials)
+        self.assertIn('title="drift flags · ', dials)
+        self.assertNotIn("<span>drift flags</span>", dials)
+        for code, words in ck.RULE_PLAIN.items():
+            html_ = ck.rule_words(code)
+            self.assertIn(f">{ck.e(words)}</span>", html_)
+            self.assertIn(f'title="rule {code}, {ck.RULE_NAME[code]}: ', html_)
+        self.assertIn(">rule X9</span>", ck.rule_words("X9"))                   # an unknown code is shown as it is
+        self.assertEqual(ck.pr_mover({"state": "open", "draft": True})["why"], "draft: parked: no rule matched (rule P0, parked)")
+        card = ck.pr_card({"draft": False, "state": "open", "repo": "o/r", "number": 1, "url": None, "title": "t",
+                           "written_by": "owner", "missing": [], "sections": {}, "truncated": [], "present": [],
+                           "reviews": [], "reviewers_counted": 0, "other_family": None, "author_family": None,
+                           "ci": {"state": "none", "failing": []}, "updated_at": None, "read_at": None, "changed_at": None}, True)
+        self.assertIn(">Reviewed by another model family</dt>", card)
+        self.assertIn('<dt title="other family: ', card)
+        self.assertNotIn(">Other family<", card)
+
     def test_recorded_delegation(self):
         """cockpit: only an adopted decision with delegates_to draws a recorded delegation edge"""
         root = build_root(self.tmp / "r", recorded=True)
@@ -599,7 +620,7 @@ class CockpitTests(unittest.TestCase):
             text = text.replace("contract: relay-kit/handoff@2\n", f"contract: relay-kit/handoff@4\nwaiting_on: {on}\n")
             (self.root / "handoffs" / f"{hid}.md").write_text(text, encoding="utf-8")
         data, _, _ = self.build()
-        self.assertEqual(data["schema"], "relay-kit/cockpit@14")
+        self.assertEqual(data["schema"], "relay-kit/cockpit@15")
         got = {c["id"]: c for c in data["choices"] if c["kind"] == "handoff"}
         self.assertIn("input-required: waits on the owner", got["HO-RV-20261123-WA01"]["why"])
         self.assertNotIn("HO-RV-20261123-WA02", got)
@@ -1252,7 +1273,7 @@ class SheetTests(unittest.TestCase):
         data, page, js = self.build(sheet=self.sheet(self.SHEET))
         sh = data["sheet"]
         self.assertEqual(json.loads(js)["sheet"], sh)
-        self.assertEqual(data["schema"], "relay-kit/cockpit@14")
+        self.assertEqual(data["schema"], "relay-kit/cockpit@15")
         self.assertEqual([i["id"] for i in sh["items"]], ["C1", "R8"])
         c1 = sh["items"][0]
         self.assertEqual(c1["hash"], ck.sheet_item_hash("2026-11-23", c1))

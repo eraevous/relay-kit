@@ -1,4 +1,4 @@
-# Cockpit (`relay-kit/cockpit@14`)
+# Cockpit (`relay-kit/cockpit@15`)
 
 One static page over your records (a control dashboard): what waits on you, how the work is wired, what it costs, and
 what has drifted. It is generated, not hand-kept: every number and line on it comes from the
@@ -14,7 +14,7 @@ It writes two files into `--out`:
 - `index.html`: one self-contained page (inline CSS and JS; no fonts, scripts or images from
   anywhere else; a Content-Security-Policy that forbids loading any). It works offline, from a
   file, at phone width.
-- `cockpit.json`: the data the page was built from (`"schema": "relay-kit/cockpit@14"`).
+- `cockpit.json`: the data the page was built from (`"schema": "relay-kit/cockpit@15"`).
 
 **@2** (HO-RK-20261105-VZH4) adds, on every choice: `ask`, `refs`, `waiting_on_it`, `cited_later_by`,
 `prs`, `age_days`, `possibly_overtaken`, and `compose` entries `amend`, `overtaken`, `clarify` and
@@ -655,3 +655,14 @@ The whole file is refused if any part breaks a rule, so the page never shows hal
 - **Not here yet.** Submitting an answer to an authenticated decision API, and showing the server's receipt, is a later version; it needs the API to exist first.
 - **Overview** gets one line naming the sheet (date, item count, link to Choices), and neither Overview nor Choices says "Nothing waits on you" while the sheet has items.
 - `--content metadata` keeps ids, option keys and hashes, and no words. `cockpit.json` gains `sheet` only when the flag is given.
+
+## Navigation groups, the Today list, one About, honest dials and plain labels (`cockpit@15`, HO-CKPT-20261115-PC6Y)
+
+The page only: `cockpit.json`'s fields are unchanged apart from the version label.
+
+- **Five groups.** Today (Overview, Actions), Decide (Choices, Questions, Idea intake), Work (Project lanes, Run commitments, Review, Pull requests), Readouts (Status, then any added surface: Research, Readouts, Destinations) and System (Budget, Topology, Coordination). On desktop the sidebar shows them as headings. At 760 px wide and below, five labelled tabs sit fixed at the bottom, each opening its group's first surface, with a switcher for the group's surfaces under the top bar. Every move pushes one history entry, so the back button returns to the previous surface; `#surface` deep links still work.
+- **One ranked Today list on Overview.** It merges open choices, open hand-kept actions and the drafts the prs@4 rules put on you. The rule is printed above it: what other open records wait on it (most first); then due within 7 days (soonest first); then oldest, counted to the newest record; ties by kind, then id. Each row shows its summary first, then its id and why it ranks there. The head count is every item; past the top 6 a line says how many rank below and where they are. If the pull-request read was partial, the count is a lower bound (`N+`) and says drafts may be missing.
+- **One About.** "What this page can't tell you" and "Where this page came from" are one About disclosure in the footer, which a top-bar link opens from any surface. At phone width the provenance header is one line. Choices keeps one short inline warning; the ledger mechanics are one click down.
+- **Dials only with a scale.** Run commitments (against open handoffs) and the budget (against its allowance) are dials. Open choices and the drift count are numbers. A source with no data is one "no data: why" line.
+- **Plain labels.** A draft's wait rule reads in plain words ("its author asked for your review", "parked: no rule matched"); the code and its name (`rule W3, owner-marker`) are in the title attribute. The drift count reads "going stale or challenged", with "drift flags" in its title. "Family" reads "model family", and the pull-request card's "Other family" row reads "Reviewed by another model family".
+- **Small fixes.** The sidebar no longer clips at 1280×800. The Status stale line reads "the oldest written N days before the newest record".

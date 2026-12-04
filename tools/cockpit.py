@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Cockpit: one static, self-contained page over a records store: relay-kit/cockpit@14.
+"""Cockpit: one static, self-contained page over a records store: relay-kit/cockpit@15.
 
     python3 tools/cockpit.py --root RECORDS --out DIR [--lane L] [--content full|metadata]
                              [--weekly-tokens N] [--drift-days N] [--coordinator LANE]
@@ -41,7 +41,7 @@ record's timestamp. Every age on the page is counted to the page's generation ti
 browser ages only the generation time itself. Spec: docs/cockpit.md. Standard library only."""
 import argparse, base64, datetime as dt, hashlib, html, importlib.util, json, os, pathlib, re, shlex, sys, tempfile
 
-SCHEMA = "relay-kit/cockpit@14"
+SCHEMA = "relay-kit/cockpit@15"
 OUT_FILES = {"index.html", "cockpit.json"}
 BUDGET_FILE = "governance/budget.jsonl"
 SETTINGS_FILE = "governance/cockpit.json"
@@ -1847,9 +1847,10 @@ def fmt_n(n):
     return "—" if n is None else f"{n:,}"
 
 
-def count_tile(label, readout, sub="", tone="ok", scale_note="no fixed scale, so a count, not a dial"):
-    """PC6Y item 4: a number with no scale is shown as a number. The dial is kept for readings with a real maximum."""
-    return (f'<figure class="gauge count" title="{e(scale_note)}"><figcaption><b class="{tone}">{e(readout)}</b>'
+def count_tile(label, readout, sub="", tone="ok", scale_note="no fixed scale, so a count, not a dial", code=""):
+    """PC6Y item 4: a number with no scale is shown as a number. The dial is kept for readings with a real maximum.
+    code: the record's own term for a plainly worded label (item 5), kept in the title."""
+    return (f'<figure class="gauge count" title="{e(code + " · " if code else "")}{e(scale_note)}"><figcaption><b class="{tone}">{e(readout)}</b>'
             f'<span>{e(label)}</span>{f"<small>{e(sub)}</small>" if sub else ""}</figcaption></figure>')
 
 
@@ -2287,6 +2288,23 @@ def ask_block(c, pr_fetched_at=None, hint=""):
 WAIT_WORD = {"owner": "draft waiting on you", "lane": "draft waiting on a lane / review", "parked": "draft parked"}   # @7, DEC-173
 RULE_NAME = {"W1": "owner-unanswered", "W2": "question-to-owner", "W3": "owner-marker", "W4": "reviewed-still-draft",
              "L1": "review-requested", "L2": "lane-iterating", "L3": "review-blocks", "P0": "parked"}
+# PC6Y item 5: the plain words the page shows; the rule code and its name go in the title attribute
+RULE_PLAIN = {"W1": "your comment is still unanswered", "W2": "it asks you a question", "W3": "its author asked for your review",
+              "W4": "reviewed, but still a draft", "L1": "a review was requested", "L2": "a lane is still working on it",
+              "L3": "a review is holding it", "P0": "parked: no rule matched"}
+RULE_TITLE = "a fixed text rule over the records, not a judgement of this page"
+
+
+def rule_code(rule):
+    """'rule W3, owner-marker', the code the plain words stand for; kept for the title attribute (PC6Y item 5)."""
+    name = RULE_NAME.get(rule)
+    return f'rule {rule or "?"}' + (f", {name}" if name else "")
+
+
+def rule_words(rule):
+    """The rule in plain words, with its code in the title (PC6Y item 5). An unknown code is shown as it is."""
+    return (f'<span class="rule" title="{e(rule_code(rule))}: {e(RULE_TITLE)}">'
+            f'{e(RULE_PLAIN.get(rule) or rule_code(rule))}</span>')
 # what the rule asks of the owner (DEC-141 fresh read 2026-11-08: "waiting on you" without the expected action confused)
 RULE_ASKS = {"W1": "a reply to your comment is still owed; nudge or close the question",
              "W2": "your answer, on the pull request", "W3": "your review, as the author asked",
@@ -2319,7 +2337,7 @@ def pr_mover(x):
         return None
     if x["draft"]:
         w = x.get("waiting") or {"on": "parked", "rule": "P0", "why": "no wait recorded"}
-        return {"on": w["on"], "why": f'draft, rule {w["rule"]} {RULE_NAME.get(w["rule"], "")}'.strip()}
+        return {"on": w["on"], "why": f'draft: {RULE_PLAIN.get(w["rule"]) or rule_code(w["rule"])} ({rule_code(w["rule"])})'}
     ci = pr_ci_state(x)
     if ci == "failure":
         return {"on": "lane", "why": "ready, but CI is failing: the author fixes it first"}
@@ -2402,7 +2420,7 @@ def pr_groups(items, ref_time, full, days):
             continue
         rule = {"owner": "ready PRs whose CI passed or has no checks, and drafts the DEC-173 rules put on you",
                 "lane": "drafts a lane is iterating or a review blocks, and ready PRs whose CI is failing or running",
-                "parked": "drafts no rule matched (P0)",
+                "parked": "drafts no rule matched",
                 "unknown": "ready PRs whose CI wasn't read: missing isn't passing, so nobody is named"}[key]
         out.append(f'<p class="eyebrow dark pr-group">{e(label.upper())} · {len(xs)}</p><p class="hint pr-rule">{e(rule)}</p>'
                    + (f'<div class="pr-rows">{"".join(pr_row(x, full, ref_time) for x in xs)}</div>' if xs else '<p class="empty">None.</p>'))
@@ -2439,23 +2457,23 @@ def pr_card(x, full):
     revs = review_fold(x, full)
     other = ("not known (reviews not read)" if "reviews" in x.get("unread", []) else
              ("no reviews yet" if not x["reviews"] else "no counted reviews (only dismissed)") if not x["reviewers_counted"] else
-             ("can't tell: only a Reviewer: line claims another family (self-identified, not authenticated)"
+             ("can't tell: only a Reviewer: line claims another model family (self-identified, not authenticated)"
               if x.get("other_family_claimed") == "self-identified" and x["other_family"] is None else
-              {True: "yes", False: "no", None: "can't tell (a family is unknown)"}[x["other_family"]]))
+              {True: "yes", False: "no", None: "can't tell (a model family is unknown)"}[x["other_family"]]))
     if x["reviewers_counted"] and x.get("reviewers_self_identified"):
         other += f' · {x["reviewers_self_identified"]} of {x["reviewers_counted"]} counted reviewer(s) self-identified by a Reviewer: line'
     ci_state = pr_ci_state(x)
     ci = (ROW_CI_WORD.get(ci_state) or f'CI {ci_state}') + (f' ({", ".join(x["ci"]["failing"])})' if x["ci"]["failing"] and ci_state != "unknown" else "")
     w = x.get("waiting")
     wait = (f'<p class="pr-wait wait-{e(w["on"])}"><span class="tag {"needs" if w["on"] == "owner" else ""}">'
-            f'{e(WAIT_WORD[w["on"]])}</span> <span class="rule" title="a fixed text rule over the records, not a judgement of this page">'
-            f'rule {e(w["rule"])} {e(RULE_NAME.get(w["rule"], ""))}</span>: {e(w["why"])}'
+            f'{e(WAIT_WORD[w["on"]])}</span> {rule_words(w["rule"])}: {e(w["why"])}'
             + (f' <span class="asks">Asked of you: {e(RULE_ASKS[w["rule"]])}.</span>' if w["rule"] in RULE_ASKS else "") + "</p>") if w else ""
     # same state word as the collapsed row ("ready", not "open") and timestamps in the row's format (0JJP items 1, 3)
     return (f'<article class="card pr pr-{e(st)}"><header><span class="badge pr-st">{e(PR_STATE_WORD.get(st, st))}</span>{link}'
             f'<span class="date">updated {e(ts_short(x["updated_at"]))}</span></header>{title}'
             f'<div class="btns">{by}{missing}</div>{wait}{secs}{revs}'
-            f'<dl><dt>Other family</dt><dd>{e(other)} · author family '
+            f'<dl><dt title="other family: a reviewer from another model family than the author\'s">Reviewed by another model family</dt>'
+            f'<dd>{e(other)} · the author\'s model family: '
             f'{e(x["author_family"] or "unknown")}</dd><dt>CI</dt><dd>{e(ci)}</dd><dt>Read</dt><dd><span class="nowrap">{e(ts_short(x["read_at"]))}</span>'
             f' · last changed <span class="nowrap">{e(ts_short(x["changed_at"]))}</span></dd></dl></article>')
 
@@ -2469,10 +2487,10 @@ def family_label(r):
     """'copilot (inferred from login)', 'claude (self-identified)', or 'unsigned' (no Reviewer: line and no mapping).
     A Reviewer: line is the reviewer's own word, not an authenticated identity (P-01; Kate 6 on #33)."""
     if r.get("family") and r.get("family_source") == "signed":
-        return f'{r["family"]} (self-identified)'
+        return f'model family {r["family"]} (self-identified)'
     if r.get("family"):
-        return f'{r["family"]} (inferred from login)'
-    return "self-identified, family unknown" if r.get("signed") else "unsigned"
+        return f'model family {r["family"]} (inferred from login)'
+    return "self-identified, model family unknown" if r.get("signed") else "unsigned"
 
 
 def who_label(r):
@@ -2851,8 +2869,7 @@ def drafts_waiting_block(data):
         link = (f'<a class="subtle-link" href="{e(d["url"])}" rel="noreferrer noopener">{e(ref)} ↗</a>' if d.get("url") else f"<b>{e(ref)}</b>")
         title = f' <span class="dw-title">{e(d["title"])}</span>' if full and d.get("title") else ""
         asks = f'<span class="asks">Needs: {e(RULE_ASKS[d["rule"]])}.</span>' if d.get("rule") in RULE_ASKS else ""
-        items.append(f'<li class="dw"><p>{link}{title}</p><p class="action-meta"><span class="rule" title="a fixed text rule over the records, '
-                     f'not a judgement of this page">rule {e(d.get("rule") or "?")} {e(RULE_NAME.get(d.get("rule"), ""))}</span>: '
+        items.append(f'<li class="dw"><p>{link}{title}</p><p class="action-meta">{rule_words(d.get("rule"))}: '
                      f'{e(d.get("why") or "")}</p>{asks}</li>')
     body = (f'<ul class="actions drafts">{"".join(items)}</ul>' if items else
             '<p class="empty">No open draft found waiting on you in what was read.</p>' if gaps else '<p class="empty">No open draft waits on you.</p>')
@@ -2861,7 +2878,7 @@ def drafts_waiting_block(data):
                 'Pull requests shows each repository\'s last read.</p>') + body
     count = f'{len(rows)}{"+" if gaps else ""} DRAFT{"" if len(rows) == 1 and not gaps else "S"}'
     return (f'<article class="panel pad drafts-waiting">{head_}<span class="tag {"hot" if rows else "warn" if gaps else ""}">{e(count)}{" · INCOMPLETE" if gaps else ""}</span></div>'
-            f'<p class="hint">Open draft pull requests that the relay-kit/prs@4 rules (W1–W4) put on you, from {e(pr.get("file") or PRS_FILE)} '
+            f'<p class="hint">Open draft pull requests that the <span title="relay-kit/prs@4 rules W1–W4">fixed pull-request rules</span> put on you, from {e(pr.get("file") or PRS_FILE)} '
             '· fixed text rules, shown so a wrong call can be argued; every draft and its rule is on '
             '<a class="subtle-link" href="#prs" data-goto="prs">Pull requests ↗</a></p>'
             f'{body}</article>')
@@ -3335,8 +3352,9 @@ def render(data, generated_at=None):
                       f'{c["authorized_in_progress"]} of {c["open_handoffs"]}',
                       f'open handoffs authorized & in progress · {c["pending_authorization"]} pending authorization', "ok")
                 if c["open_handoffs"] else no_data("run commitments / authorized", "no open handoffs"))
-             + count_tile("drift flags", str(c["drift_flags"]),
-                     f'stale proposals > {run["drift"]["drift_days"]} d · drift challenges', "bad" if c["drift_flags"] else "ok"))
+             + count_tile("going stale or challenged", str(c["drift_flags"]),
+                     f'proposals older than {run["drift"]["drift_days"]} d · open drift challenges', "bad" if c["drift_flags"] else "ok",
+                     code="drift flags"))
     s_overview = f"""
 <section class="section surface" id="overview">
 {head(1, "MISSION OVERVIEW", "Overview", "Generated from your records: what waits on you, what is running, what it costs, and where it drifts.", "ADVISORY ONLY")}
@@ -3866,7 +3884,7 @@ border-bottom:1px solid var(--line);background:color-mix(in srgb,var(--bg) 93%,t
 .g-fill.ok{stroke:var(--teal)}.g-fill.warn{stroke:var(--gold)}.g-fill.bad{stroke:var(--coral)}.g-fill.muted{stroke:var(--soft)}
 .g-ticks line{stroke:var(--soft);stroke-width:1.2}.g-needle{stroke:var(--text);stroke-width:2.5;stroke-linecap:round}.g-hub{fill:var(--text)}
 .gauge figcaption{display:flex;flex-direction:column}.gauge.count,.gauge.nodata{display:flex;align-items:center;justify-content:center}
-.gauge.count figcaption b{font-size:40px}.gauge.nodata{align-self:start}.gauge figcaption b{font:560 26px/1.3 var(--display);letter-spacing:-1px}
+.gauge.count figcaption b{font-size:40px}.gauge.nodata{align-self:start}.gauge.nodata small b{font:inherit;font-weight:600;letter-spacing:0}.gauge figcaption b{font:560 26px/1.3 var(--display);letter-spacing:-1px}
 .gauge figcaption span{font:10px var(--mono);letter-spacing:1px;text-transform:uppercase;color:var(--muted)}.gauge small{font-size:12px;color:var(--muted)}
 b.ok{color:var(--teal)}b.warn{color:var(--gold)}b.bad{color:var(--coral)}b.muted{color:var(--muted)}
 .stats-row{margin:0 0 18px;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}

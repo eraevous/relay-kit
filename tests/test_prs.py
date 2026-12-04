@@ -1,5 +1,5 @@
 """Tests for tools/prs.py (relay-kit/prs@4) and the Pull requests, Status and decision-support parts of
-tools/cockpit.py (relay-kit/cockpit@14). Standard library only; synthetic data only; no network: the
+tools/cockpit.py (relay-kit/cockpit@15). Standard library only; synthetic data only; no network: the
 GitHub reader is given a fake `get`.
 
 Run alone with `python3 -m unittest tests.test_prs`, or as part of tests/run_tests.py."""
@@ -474,7 +474,7 @@ class CockpitPrTests(unittest.TestCase):
         self.assertEqual(ck.pr_mover({**base, "ci": {"state": "failure"}})["on"], "lane")
         self.assertEqual(ck.pr_mover({**base, "ci": {"state": "pending"}})["on"], "lane")
         self.assertEqual(ck.pr_mover({**base, "draft": True, "waiting": {"on": "parked", "rule": "P0", "why": "x"}})["on"], "parked")
-        self.assertEqual(ck.pr_mover({**base, "draft": True, "waiting": {"on": "lane", "rule": "L2", "why": "x"}})["why"], "draft, rule L2 lane-iterating")
+        self.assertEqual(ck.pr_mover({**base, "draft": True, "waiting": {"on": "lane", "rule": "L2", "why": "x"}})["why"], "draft: a lane is still working on it (rule L2, lane-iterating)")
         self.assertIsNone(ck.pr_mover({**base, "state": "merged"}))
         self.assertEqual(ck.pr_mover({**base, "ci": {"state": "none"}})["on"], "owner")
         # CI not read: missing isn't passing (P-06), so a ready PR is not put on the owner (Codex on #60 at aa7346a)
@@ -728,7 +728,7 @@ class CockpitPrTests(unittest.TestCase):
         self.assertEqual((it["other_family"], it["other_family_claimed"]), (None, "self-identified"))
         self.assertEqual((it["reviewers_counted"], it["reviewers_self_identified"]), (2, 2))
         html_ = ck.pr_card(it, True)
-        self.assertIn("only a Reviewer: line claims another family", html_)
+        self.assertIn("only a Reviewer: line claims another model family", html_)
         self.assertIn("chatgpt:kate (self-identified) · GitHub: acct", html_)
         self.assertIn("2 of 2 counted reviewer(s) self-identified", html_)
         self.assertIn("chatgpt (self-identified)", html_)
@@ -1278,15 +1278,15 @@ class DraftWaitTests(unittest.TestCase):
             self.assertEqual((waits[31]["on"], waits[31]["rule"], waits[32]["on"], waits[33]), ("owner", "W3", "parked", None))
             self.assertEqual((data["counts"]["drafts_open"], data["counts"]["drafts_waiting_on_owner"]), (2, 1))
             self.assertEqual([d["number"] for d in data["pull_requests"]["drafts_waiting_on_owner"]], [31])
-            self.assertIn("rule W3 owner-marker</span>: the title says &quot;owner review&quot; <span class=\"asks\">Asked of you: your review", html_)
-            self.assertIn("rule P0 parked</span>: no rule fired", html_)
+            self.assertIn('title="rule W3, owner-marker: a fixed text rule over the records, not a judgement of this page">its author asked for your review</span>: the title says &quot;owner review&quot; <span class="asks">Asked of you: your review', html_)
+            self.assertIn('title="rule P0, parked: a fixed text rule over the records, not a judgement of this page">parked: no rule matched</span>: no rule fired', html_)
             self.assertEqual(html_.count("Asked of you:"), 1)   # a parked draft asks nothing of the owner
             self.assertIn("W1 owner-unanswered", data["pull_requests"]["draft_rules"])
             # item 2: Actions lists the drafts waiting on the owner, with the rule and what it asks; parked drafts stay off it
             act = html_.split('id="actions"')[1].split("</section>")[0]
             self.assertIn("<h2>Drafts waiting on you</h2><span class=\"tag hot\">1 DRAFT</span>", act)
             self.assertIn("example/synthetic#31 ↗</a> <span class=\"dw-title\">docs: audit — draft for owner review</span>", act)
-            self.assertIn("rule W3 owner-marker</span>: the title says &quot;owner review&quot;", act)
+            self.assertIn('title="rule W3, owner-marker: a fixed text rule over the records, not a judgement of this page">its author asked for your review</span>: the title says &quot;owner review&quot;', act)
             self.assertIn("Needs: your review, as the author asked.", act)
             self.assertNotIn("#32", act)
             self.assertIn("in the hand-kept list", act)                    # the list's count and the drafts' count are told apart
@@ -1300,7 +1300,7 @@ class DraftWaitTests(unittest.TestCase):
                 ck.ex.repo_visibility = vis
             act = (tmp / "meta" / "index.html").read_text(encoding="utf-8").split('id="actions"')[1].split("</section>")[0]
             self.assertIn("example/synthetic#31 ↗", act)
-            self.assertIn("rule W3 owner-marker</span>: left out in --content metadata", act)
+            self.assertIn('title="rule W3, owner-marker: a fixed text rule over the records, not a judgement of this page">its author asked for your review</span>: left out in --content metadata', act)
             self.assertNotIn("draft for owner review", act)
             # a later failed read: the count is qualified, not shown as a clean number (P-06; Codex on #57)
             st = root / "governance" / "pr-state.jsonl"
