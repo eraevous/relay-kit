@@ -2418,7 +2418,7 @@ def pr_groups(items, ref_time, full, days):
         xs.sort(key=lambda x: str(x["updated_at"] or ""), reverse=True)
         if key == "unknown" and not xs:
             continue
-        rule = {"owner": "ready PRs whose CI passed or has no checks, and drafts the DEC-173 rules put on you",
+        rule = {"owner": "ready PRs whose CI passed or has no checks, and drafts whose recorded words put them on you",
                 "lane": "drafts a lane is iterating or a review blocks, and ready PRs whose CI is failing or running",
                 "parked": "drafts no rule matched",
                 "unknown": "ready PRs whose CI wasn't read: missing isn't passing, so nobody is named"}[key]
@@ -2730,7 +2730,7 @@ def today_items(data):
     out = []
     for x in data.get("choices") or []:
         summary = x.get("text") or x.get("title") if full else None
-        out.append({"kind": "choice", "id": str(x["id"]), "label": x["kind"],
+        out.append({"kind": "choice", "id": str(x["id"]), "label": f'choice · {x["kind"]}',   # matches the head's count (J6V4 4)
                     "summary": summary or f'{x["kind"]} · {x.get("status") or "open"}',
                     "waiting": len(x.get("waiting_on_it") or []), "due_in": None, "age": x.get("age_days"),
                     "goto": "choices", "card": f'{x["kind"]}:{x["id"]}', "url": None})
@@ -3343,10 +3343,10 @@ def render(data, generated_at=None):
         budget_read = "UNSET"
     kinds = c["choices_by_kind"]
     # PC6Y item 4: only the budget (against its allowance) and run commitments (against open handoffs) have a scale
-    dials = (count_tile("choice matrix / open", str(c["choices"]),
+    dials = (count_tile("open choices", str(c["choices"]),
                    f'{kinds["decision"]} decision{"" if kinds["decision"] == 1 else "s"} · {kinds["handoff"]} handoff{"" if kinds["handoff"] == 1 else "s"} · '
                    f'{kinds["challenge"]} challenge{"" if kinds["challenge"] == 1 else "s"}',
-                   "warn" if c["choices"] else "ok")
+                   "warn" if c["choices"] else "ok", code="choice matrix / open")
              + bg
              + (gauge(c["authorized_in_progress"], c["open_handoffs"], "run commitments / authorized",
                       f'{c["authorized_in_progress"]} of {c["open_handoffs"]}',
@@ -3662,7 +3662,7 @@ was measured; distributions, not means; unknown, never zero. {" ".join(e(n) for 
     groups = nav_groups(surfaces)
     nav = "".join(f'<p class="nav-group">{e(label)}</p>'
                   + "".join(f'<a class="nav-link" href="#{e(k)}" data-goto="{e(k)}" data-name="{e(t)}" data-group="{g}">'
-                            f'<span class="nav-icon">{i}</span>{e(t)}<span class="nav-kbd">{n:02d}</span></a>' for k, i, t, n in items)
+                            f'<span class="nav-icon">{i}</span>{e(t)}</a>' for k, i, t, n in items)
                   for g, label, items in groups)
     # phone (PC6Y item 1): five labelled tabs fixed at the bottom; each opens its group's first surface, and a short
     # switcher under the top bar lists the group's surfaces
@@ -3692,7 +3692,7 @@ was measured; distributions, not means; unknown, never zero. {" ".join(e(n) for 
     gen_label = (f'page generated <time datetime="{e(generated_at)}">{e(generated_at[:16].replace("T", " "))} UTC</time>'
                  f'<span class="age-now" data-ts="{e(generated_at)}"></span> · ages in this header and on Pull requests are counted to this time; other surfaces count to the newest record · '
                  if generated_at else "page generation time not given · ")
-    prov_full = f'{gen_label}{snap_label}newest record {e(data["as_of"] or "(no timestamps)")} · lane {e(q["lane"] or "all")} · content {e(q["content"])}'
+    prov_full = f'{gen_label}{snap_label}newest record {e(data["as_of"] or "(no timestamps)")} · {e("lane " + q["lane"] if q["lane"] else "all lanes")} · {"full text" if q["content"] == "full" else "metadata only, no body text"}'
     # PC6Y item 3: at phone width the provenance is one line (revision, generation age, newest record); the full
     # line is in the About disclosure, which every surface reaches from the top bar
     if sn.get("revision"):
@@ -3700,9 +3700,10 @@ was measured; distributions, not means; unknown, never zero. {" ".join(e(n) for 
                                                       else ' <b class="warn">tree ?</b>' if sn.get("uncommitted") is None else "")
     else:
         short_rev = '<b class="warn">rev unknown</b>'
-    prov_short = (f'<span class="prov-short">{short_rev} · '
+    # J6V4 finding 6: the newest-record date leads, since an ellipsis cuts the end of the line
+    prov_short = (f'<span class="prov-short">newest {e((data["as_of"] or "?")[:10])} · {short_rev} · '
                   + (f'built {e(generated_at[:10])}<span class="age-now" data-ts="{e(generated_at)}"></span>' if generated_at else "built ?")
-                  + f' · newest {e((data["as_of"] or "?")[:10])}</span>')
+                  + '</span>')
     about_link = '<a class="about-link subtle-link" href="#about" data-about="1">About</a>'
     chips = "".join(f'<a class="tag warn stale-chip" href="#{e(f["goto"])}" data-goto="{e(f["goto"])}" title="{e(f["what"])}, '
                     f'{e(f["at"])}; older than the {fresh["limit"]}-day stale limit">{e(f["label"])} {e(f["age"])} old</a>'
@@ -3725,7 +3726,7 @@ was measured; distributions, not means; unknown, never zero. {" ".join(e(n) for 
 <circle cx="22" cy="22" r="11" fill="none" stroke="currentColor" opacity=".5"/><circle cx="22" cy="22" r="3" fill="currentColor"/></svg></span>
 <span class="brand-word"><b>{e(brand)}</b><small>COCKPIT / {e(SCHEMA.split("/")[1])}</small></span></div>
 <nav class="nav-links" aria-label="Surfaces">{nav}</nav>
-<div class="sidebar-section"><p class="nav-title">SYSTEM</p><div class="system-badges">
+<div class="sidebar-section"><p class="nav-title">THIS PAGE</p><div class="system-badges">
 <div><span class="light light-good"></span>Generated from records</div><div><span class="light light-warn"></span>Integrations not connected</div>
 <div><span class="light light-good"></span>Writes nothing</div></div></div>
 <div class="side-quote"><p class="small-caps">OPERATING PRINCIPLE</p><p>Inquiry is not authority.<br>Capture is not commitment.</p></div>
@@ -3845,7 +3846,6 @@ code{font-family:var(--mono);font-size:.9em;color:var(--teal)}h1,h2,h3,p{margin-
 .nav-link{display:flex;align-items:center;gap:13px;font-size:13px;color:var(--text-2);padding:5px 13px;border-radius:7px;border:1px solid transparent}
 .nav-link:hover{color:var(--text);background:var(--field)}.nav-link.active{color:var(--text);background:var(--teal-bg);border-color:var(--teal-deep)}
 .nav-icon{width:17px;text-align:center;font-size:16px;color:var(--muted)}.nav-link.active .nav-icon{color:var(--teal)}
-.nav-kbd{margin-left:auto;font:10px var(--mono);color:var(--soft)}
 .nav-group{font:10px var(--mono);letter-spacing:1.75px;text-transform:uppercase;color:var(--soft);padding-left:13px;margin:10px 0 2px}.nav-group:first-child{margin-top:0}
 @media (max-height:900px) and (min-width:761px){.side-quote{display:none}.sidebar-section{margin-top:16px}}
 .tabbar,.switcher{display:none}
@@ -4032,7 +4032,7 @@ table.md{margin:6px 0 10px}table.md td:first-child{font-family:inherit;white-spa
  .tabbar{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));position:fixed;left:0;right:0;bottom:0;z-index:30;background:var(--sunk);border-top:1px solid var(--border)}
  .tab{min-height:52px;display:flex;align-items:center;justify-content:center;font:600 12px var(--mono);color:var(--text-2);border-top:3px solid transparent}
  .tab.active{color:var(--teal);border-top-color:var(--teal);background:var(--teal-bg)}
- .switcher:not([hidden]){display:flex;gap:4px;overflow-x:auto;width:100%;padding-top:2px}.sw-link{padding:8px 10px;white-space:nowrap;font-size:13px;color:var(--text-2);border:1px solid var(--border);border-radius:16px}
+ .switcher:not([hidden]){display:flex;flex-wrap:wrap;gap:4px;width:100%;padding-top:2px}.sw-link{padding:8px 10px;white-space:nowrap;font-size:13px;color:var(--text-2);border:1px solid var(--border);border-radius:16px}
  .sw-link.active{color:var(--text);background:var(--teal-bg);border-color:var(--teal-deep)}
  .topbar{position:static;padding:10px 16px}.section{padding:20px 16px 4px}.date-label,.offline-tag{display:none}
  .prov-short{display:block;flex:1 1 calc(100% - 64px)}.topbar-right{width:100%;gap:8px 12px}

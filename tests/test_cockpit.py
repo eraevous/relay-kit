@@ -432,6 +432,34 @@ class CockpitTests(unittest.TestCase):
         self.assertIn("Do the thing.", ov)
         self.assertIn("1 action ·", ov)
 
+    def test_fresh_read_fixes(self):
+        """cockpit: the DEC-141 read of @15 (HO-RK-20261204-J6V4): the phone switcher wraps, the sidebar has no
+        out-of-order numbers and one SYSTEM, Today's choice rows say they are choices, the codes read in plain words
+        with the code kept in a title, and the phone provenance line leads with the newest-record date"""
+        data, page, _ = self.build()
+        css = page[page.index("<style>"):page.index("</style>")]
+        sw = css[css.index(".switcher:not([hidden]){"):]
+        sw = sw[:sw.index("}")]
+        self.assertIn("flex-wrap:wrap", sw)
+        self.assertNotIn("overflow-x", sw)
+        side = page[page.index('<aside class="sidebar">'):page.index("</aside>")]
+        self.assertNotIn("nav-kbd", side)
+        self.assertEqual(side.count(">SYSTEM<"), 0)
+        self.assertIn(">THIS PAGE<", side)
+        self.assertIn(">System</p>", side)                                    # the nav group keeps its name
+        ov = page[page.index('id="overview"'):page.index('id="intake"')]
+        self.assertIn("<span>open choices</span>", ov)
+        self.assertIn('title="choice matrix / open · ', ov)
+        self.assertNotIn("<span>choice matrix / open</span>", ov)
+        if data["choices"]:
+            self.assertIn('<span class="tag">choice · ', ov)
+        self.assertNotIn("DEC-173 rules", page)
+        self.assertNotIn(" · lane all · ", page)
+        self.assertNotIn(" · content full", page)
+        self.assertIn(" · all lanes · full text", page)
+        short = page[page.index('class="prov-short">'):]
+        self.assertTrue(short.startswith('class="prov-short">newest '), short[:60])
+
     def test_layered_caveats(self):
         """cockpit: every caveat sits in one About disclosure in the footer, which a top-bar link reaches from any
         surface; the phone header is one provenance line; Choices keeps one short inline warning"""
@@ -892,7 +920,7 @@ class CockpitTests(unittest.TestCase):
         self.assertEqual(gotos[gotos.index("status") + 1], "research")   # an added surface joins Readouts (PC6Y item 1)
         self.assertEqual(len(gotos), len(ck.SURFACES) + 1)
         self.assertIn('data-name="Research"', nav)
-        self.assertIn(f'<span class="nav-kbd">{len(ck.SURFACES) + 1:02d}</span>', nav)
+        self.assertNotIn('nav-kbd', nav)                                 # J6V4 2: no surface numbers in the grouped sidebar
         sec = re.search(r'<section class="section surface" id="research">(.*?)</section>', page, re.S).group(1)
         # grouped by kind in the fixed order discuss, read, source; empty groups left out
         self.assertLess(sec.index("DISCUSS · 2"), sec.index("READ · 1"))
