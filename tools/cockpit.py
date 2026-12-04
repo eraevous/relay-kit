@@ -2684,6 +2684,95 @@ def actions_line(data):
             + (f', the oldest written {oldest} days before the newest record' if oldest else "") + f' · {ac["done"]} done</p>')
 
 
+TODAY_SHOWN = 6
+TODAY_KIND_ORDER = {"choice": 0, "action": 1, "draft": 2}
+TODAY_RULE = ("Order, a fixed rule: what other open records wait on (most first); then due within 7 days (soonest first); "
+              "then oldest, counted to the newest record (choice: its date; action: its since; draft: last update); "
+              "ties by kind, then id.")
+
+
+def today_items(data):
+    """PC6Y item 2: one list of what needs the owner, merged from the open choices, the open hand-kept actions and the
+    drafts the prs@4 rules put on the owner, ranked by TODAY_RULE. Each item carries a human summary first and its id
+    second. Reads only what build() already put in the data; adds no field to cockpit.json."""
+    full = data["query"]["content"] == "full"
+    as_of = parse_ts(data.get("as_of"))
+    out = []
+    for x in data.get("choices") or []:
+        summary = x.get("text") or x.get("title") if full else None
+        out.append({"kind": "choice", "id": str(x["id"]), "label": x["kind"],
+                    "summary": summary or f'{x["kind"]} · {x.get("status") or "open"}',
+                    "waiting": len(x.get("waiting_on_it") or []), "due_in": None, "age": x.get("age_days"),
+                    "goto": "choices", "card": f'{x["kind"]}:{x["id"]}', "url": None})
+    ac = data.get("actions") or {}
+    for fl in ac.get("files") or [] if ac.get("present") else []:
+        for it in fl["items"]:
+            if it["done"]:
+                continue
+            dd = it.get("days_to_due")
+            out.append({"kind": "action", "id": f'{fl["file"]}:{it["line"]}', "label": "action",
+                        "summary": it.get("text") if full and it.get("text") else f'Action, line {it["line"]} (text left out)',
+                        "waiting": 0, "due_in": dd if isinstance(dd, int) and dd <= 7 else None, "age": it.get("age_days"),
+                        "goto": "actions", "card": None, "url": None})
+    pr = data.get("pull_requests") or {}
+    updated = {(i["repo"], i["number"]): i.get("updated_at") for i in pr.get("items") or []}
+    for d in pr.get("drafts_waiting_on_owner") or [] if pr.get("present") else []:
+        t = parse_ts(updated.get((d["repo"], d["number"])))
+        out.append({"kind": "draft", "id": f'{d["repo"]}#{d["number"]}', "label": "draft PR",
+                    "summary": (d.get("title") if full and d.get("title") else "Draft pull request")
+                    + (f' · needs: {RULE_ASKS[d["rule"]]}' if d.get("rule") in RULE_ASKS else ""),
+                    "waiting": 0, "due_in": None, "age": max((as_of - t).days, 0) if as_of and t else None,
+                    "goto": "actions", "card": None, "url": d.get("url")})
+
+    def key(i):
+        return (-i["waiting"], i["due_in"] is None, i["due_in"] if i["due_in"] is not None else 0,
+                i["age"] is None, -(i["age"] or 0), TODAY_KIND_ORDER[i["kind"]], i["id"])
+    return sorted(out, key=key)
+
+
+def today_panel(data):
+    """Overview's one ranked Today list. The count in the head equals the items listed, or the list says how many are
+    below the cut and where they are; a partial drafts read is said, not shown as a clean count (P-06)."""
+    items = today_items(data)
+    shown = items[:TODAY_SHOWN]
+    n = {k: sum(1 for i in items if i["kind"] == k) for k in TODAY_KIND_ORDER}
+    rows = []
+    for rank, i in enumerate(shown, 1):
+        why = []
+        if i["waiting"]:
+            why.append(f'{i["waiting"]} open record{"" if i["waiting"] == 1 else "s"} wait on it')
+        if i["due_in"] is not None:
+            why.append(f'due in {i["due_in"]} d' if i["due_in"] >= 0 else f'due {-i["due_in"]} d ago')
+        why.append(f'{i["age"]} d old' if i["age"] is not None else "age not known")
+        attrs = (f'href="{e(i["url"])}" rel="noreferrer noopener"' if i["url"] else
+                 f'href="#{i["goto"]}" data-goto="{i["goto"]}"' + (f' data-card="{e(i["card"])}"' if i["card"] else ""))
+        rows.append(f'<a class="direction today-item" {attrs}><span class="direction-num">{rank:02d}</span>'
+                    f'<span class="direction-body"><strong>{e(trunc(i["summary"], 120))}</strong>'
+                    f'<p><code>{e(i["id"])}</code> · {e(" · ".join(why))}</p></span><span class="tag">{e(i["label"])}</span></a>')
+    pr = data.get("pull_requests") or {}
+    gaps = drafts_read_gaps(pr) if pr.get("present") else ["pull requests not read"]
+    notes = []
+    if len(items) > len(shown):
+        notes.append(f'Showing the top {len(shown)} of {len(items)}; the other {len(items) - len(shown)} rank below the cut and are on '
+                     '<a class="subtle-link" href="#choices" data-goto="choices">Choices</a> and '
+                     '<a class="subtle-link" href="#actions" data-goto="actions">Actions</a>.')
+    if gaps:
+        notes.append('Drafts waiting on you may be missing: '
+                     + ("the pull request read is incomplete" if pr.get("present") else "pull requests were not read")
+                     + ' (<a class="subtle-link" href="#actions" data-goto="actions">Actions</a> says why).')
+    if not items:
+        body = ('<p class="empty">No ledger choices wait on you; the decision sheet is on Choices.</p>' if sheet_n(data)
+                else '<p class="empty">Nothing waits on you.</p>')
+    else:
+        body = f'<div class="direction-list">{"".join(rows)}</div>'
+    count = f'{len(items)}{"+" if gaps else ""}'
+    return (f'<div class="panel pad today"><div class="panel-head"><p class="eyebrow dark">TODAY · {e(count)}</p>'
+            f'<span class="hint">{n["choice"]} choice{"" if n["choice"] == 1 else "s"} · {n["action"]} action{"" if n["action"] == 1 else "s"}'
+            f' · {n["draft"]} draft{"" if n["draft"] == 1 else "s"}</span></div>'
+            f'<p class="hint today-rule">{e(TODAY_RULE)}</p>{body}'
+            + "".join(f'<p class="hint today-note">{x}</p>' for x in notes) + "</div>")
+
+
 def action_item(it, full, as_of):
     """One checklist line as written (inline markdown only), with what the author stated beside it: since
     when (and how old that is, measured to the newest record), the size, the due date. Nothing is inferred."""
@@ -3231,20 +3320,13 @@ def render(data, generated_at=None):
                      str(c["authorized_in_progress"]), f'authorized & in progress · {c["pending_authorization"]} pending authorization', "ok")
              + gauge(c["drift_flags"], max(c["drift_flags"], 5), "drift flags", str(c["drift_flags"]),
                      f'stale proposals > {run["drift"]["drift_days"]} d · drift challenges', "bad" if c["drift_flags"] else "ok"))
-    waiting = "".join(f'<a class="direction" href="#choices" data-goto="choices" data-card="{e(x["kind"])}:{e(x["id"])}">'
-                      f'<span class="direction-num">{i:02d}</span><span class="direction-body"><strong>{e(x["id"])}</strong>'
-                      f'<p>{e(trunc(x.get("text") or x.get("title") or x["kind"] + " · " + x["status"], 120))}</p></span>'
-                      f'<span class="tag">{e(x["kind"])}</span></a>' for i, x in enumerate(data["choices"][:6], 1)) \
-        or ('<p class="empty">No ledger choices wait on you; the decision sheet is on Choices.</p>' if sheet_n(data)
-            else '<p class="empty">Nothing waits on you.</p>')
     s_overview = f"""
 <section class="section surface" id="overview">
 {head(1, "MISSION OVERVIEW", "Overview", "Generated from your records: what waits on you, what is running, what it costs, and where it drifts.", "ADVISORY ONLY")}
 <div class="dials">{dials}</div>
 {sheet_line(data)}{status_line(data)}{actions_line(data)}{readouts_lines(data)}
 <div class="overview-grid">
- <div class="panel pad"><div class="panel-head"><p class="eyebrow dark">WAITING ON YOU</p>
- <a class="subtle-link" href="#choices" data-goto="choices">Open Choices ↗</a></div><div class="direction-list">{waiting}</div></div>
+ {today_panel(data)}
  <div class="panel pad principle-panel"><p class="eyebrow dark">THE GOVERNING DISTINCTION</p>
  <div class="split-concept"><div class="concept"><span>01 / DRIFT</span><strong>Explore without obligation.</strong>
  <p>Questions, hypotheses, alternatives and uncertainty belong here.</p></div><div class="concept-divider">≠</div>
@@ -3754,6 +3836,7 @@ b.ok{color:var(--teal)}b.warn{color:var(--gold)}b.bad{color:var(--coral)}b.muted
 .stat-label{font:10px var(--mono);letter-spacing:1px;color:var(--muted);margin:0}.stat strong{display:block;font-size:24px;font-weight:560;letter-spacing:-.6px;line-height:1.5;color:var(--text);overflow-wrap:anywhere}
 .stat small{font-size:12px;color:var(--muted)}
 .overview-grid{display:grid;grid-template-columns:minmax(0,1.45fr) minmax(280px,1fr);gap:16px}
+.today-rule{margin:2px 0 10px;font-size:.85em}.today-note{margin:8px 0 0}.today-item p code{font-size:.9em;overflow-wrap:anywhere}
 .direction-list{display:flex;flex-direction:column}.direction{padding:12px 0;border-top:1px solid var(--line);display:flex;align-items:flex-start;gap:13px}
 .direction-num{font:11px var(--mono);color:var(--muted);margin-top:2px;min-width:26px}.direction-body{flex:1;min-width:0}
 .direction-body strong{font:600 13px var(--mono)}.direction-body p{font-size:13px;color:var(--text-2);margin:3px 0 0;line-height:1.5;overflow-wrap:anywhere}

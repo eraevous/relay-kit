@@ -382,6 +382,56 @@ class CockpitTests(unittest.TestCase):
         self.assertFalse(data["actions"]["present"])
         self.assertIn("No action list. Pass <code>--actions FILE</code>", page)
 
+    def test_today_rank_rule(self):
+        """cockpit: the Today list merges choices, open actions and owner drafts, ranked by the stated rule: blockers, due soon, oldest, kind, id"""
+        def ch(cid, age, waiting=0):
+            return {"kind": "decision", "id": cid, "status": "proposed", "text": f"about {cid}", "age_days": age,
+                    "waiting_on_it": [{"id": f"W{n}"} for n in range(waiting)]}
+        data = {"query": {"content": "full"}, "as_of": "2026-11-10T00:00:00Z",
+                "choices": [ch("DEC-002", 3), ch("DEC-001", 3), ch("DEC-003", 1, waiting=2), ch("DEC-004", None), ch("DEC-005", 9, waiting=1)],
+                "actions": {"present": True, "files": [{"file": "actions/a.md", "items": [
+                    {"done": False, "line": 3, "text": "due soon", "age_days": 0, "days_to_due": 2},
+                    {"done": False, "line": 4, "text": "old", "age_days": 9, "days_to_due": 30},
+                    {"done": True, "line": 5, "text": "done", "age_days": 99, "days_to_due": None}]}]},
+                "pull_requests": {"present": True, "fetches": [{"repo": "o/r", "last_ok": "2026-11-10T00:00:00Z"}],
+                                  "items": [{"repo": "o/r", "number": 7, "updated_at": "2026-11-07T00:00:00Z"}],
+                                  "drafts_waiting_on_owner": [{"repo": "o/r", "number": 7, "url": None, "title": "a draft", "rule": "W1", "why": "x"}]}}
+        got = [i["id"] for i in ck.today_items(data)]
+        self.assertEqual(got, ["DEC-003", "DEC-005", "actions/a.md:3", "actions/a.md:4", "DEC-001", "DEC-002", "o/r#7", "DEC-004"])
+        html = ck.today_panel(data)
+        self.assertIn("TODAY · 8</p>", html)                                  # the count is every item; the cut is said below
+        self.assertEqual(html.count('class="direction today-item"'), min(8, ck.TODAY_SHOWN))
+        self.assertIn("5 choices · 2 actions · 1 draft", html)
+        self.assertIn("Order, a fixed rule", html)
+        self.assertLess(html.index("about DEC-003"), html.index("<code>DEC-003</code>"))   # human summary first, id second
+        self.assertIn("2 open records wait on it", html)
+        self.assertIn(f"Showing the top {ck.TODAY_SHOWN} of 8", html)
+        # past the cut: the list says how many are hidden and where they are
+        data["choices"] += [ch(f"DEC-1{n:02d}", 1) for n in range(3)]
+        html = ck.today_panel(data)
+        self.assertIn("TODAY · 11</p>", html)
+        self.assertEqual(html.count('class="direction today-item"'), ck.TODAY_SHOWN)
+        self.assertIn(f"Showing the top {ck.TODAY_SHOWN} of 11; the other {11 - ck.TODAY_SHOWN} rank below the cut", html)
+        # metadata mode: no words, and an unread PR file makes the count a lower bound
+        data["query"]["content"] = "metadata"
+        data["pull_requests"] = {"present": False}
+        html = ck.today_panel(data)
+        self.assertNotIn("about DEC-", html)
+        self.assertIn("TODAY · 10+</p>", html)
+        self.assertIn("pull requests were not read", html)
+
+    def test_today_on_overview(self):
+        """cockpit: Overview carries the Today list with its rule, and its count matches the open choices and actions"""
+        (self.root / "actions").mkdir()
+        (self.root / "actions" / "owner.md").write_text("- [ ] Do the thing. Since 2026-11-01.\n", encoding="utf-8")
+        data, page, _ = self.build()
+        ov = page[page.index('id="overview"'):page.index('id="intake"')]
+        n = len(data["choices"]) + 1
+        self.assertIn(f"TODAY · {n}+</p>", ov)                                # no PR records: drafts may be missing, said as +
+        self.assertIn("Order, a fixed rule", ov)
+        self.assertIn("Do the thing.", ov)
+        self.assertIn("1 action ·", ov)
+
     def test_recorded_delegation(self):
         """cockpit: only an adopted decision with delegates_to draws a recorded delegation edge"""
         root = build_root(self.tmp / "r", recorded=True)
