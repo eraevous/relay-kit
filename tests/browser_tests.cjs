@@ -254,11 +254,13 @@ async function fill(els = null) {
         if (attr(rest, 'data-template')) { a['data-template'] = attr(rest, 'data-template'); a['data-kind'] = attr(rest, 'data-kind'); if (attr(rest, 'data-expect')) a['data-expect'] = attr(rest, 'data-expect'); }
         return Object.assign(el(a), { closest: () => card });
       });
-    const nav = el({ 'data-goto': 'overview', 'data-name': 'Overview' });
+    const nav = el({ 'data-goto': 'overview', 'data-name': 'Overview' }), nav2 = el({ 'data-goto': 'choices', 'data-name': 'Choices' });
     const document = { documentElement: el(), getElementById: (id) => (id === 'pf-go' ? null : byId(id)), querySelector: () => null,
-      querySelectorAll: (sel) => (sel === '.nav-link' ? [nav] : sel === 'button[data-line]' ? buttons : []), execCommand: () => true };
-    const context = { document, location: { hash: '' }, history: { replaceState() {} }, navigator: {}, setTimeout: () => {} };
-    context.window = Object.assign(context, { scrollTo() {}, confirm: () => false });
+      querySelectorAll: (sel) => (sel === '.nav-link' || sel === '[data-goto]' ? [nav, nav2] : sel === 'button[data-line]' ? buttons : []), execCommand: () => true };
+    const pushed = [], winLs = {};
+    const context = { document, location: { hash: '' }, history: { pushState: (s, t, h) => pushed.push(h), replaceState() {} }, navigator: {}, setTimeout: () => {} };
+    context.window = Object.assign(context, { scrollTo() {}, confirm: () => false,
+      addEventListener: (ev, f) => { (winLs[ev] = winLs[ev] || []).push(f); } });
     const m2 = page.match(/<script>([\s\S]*)<\/script>/);
     let err = null;
     try { vm.runInNewContext(m2[1], context, { timeout: 2000 }); } catch (e) { err = String(e.message || e); }
@@ -272,6 +274,12 @@ async function fill(els = null) {
     };
     const [A, B] = ['decision:DEC-002', 'challenge:CH-001'];
     check('cockpit page script: runs against the built page', !err && buttons.length === 9 && btn(A, 'accept') && btn(B, 'accept'), { err, n: buttons.length });
+    // PC6Y item 1: a move is a history entry (pushState, not replaceState), and the back button (popstate) is listened for
+    if (!err) {
+      nav2.fire('click'); nav2.fire('click'); nav.fire('click');
+      check('cockpit navigation: a move pushes one history entry; the same surface again pushes none; popstate is handled',
+        JSON.stringify(pushed) === '["#choices","#overview"]' && (winLs.popstate || []).length === 1, { pushed, popstate: (winLs.popstate || []).length });
+    }
     if (!err && btn(A, 'accept') && btn(B, 'accept')) {
       choose(A, 'accept');
       choose(A, 'reject');   // unedited: a new pick for the same item replaces its line

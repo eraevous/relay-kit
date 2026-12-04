@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Cockpit: one static, self-contained page over a records store: relay-kit/cockpit@14.
+"""Cockpit: one static, self-contained page over a records store: relay-kit/cockpit@15.
 
     python3 tools/cockpit.py --root RECORDS --out DIR [--lane L] [--content full|metadata]
                              [--weekly-tokens N] [--drift-days N] [--coordinator LANE]
@@ -41,7 +41,7 @@ record's timestamp. Every age on the page is counted to the page's generation ti
 browser ages only the generation time itself. Spec: docs/cockpit.md. Standard library only."""
 import argparse, base64, datetime as dt, hashlib, html, importlib.util, json, os, pathlib, re, shlex, sys, tempfile
 
-SCHEMA = "relay-kit/cockpit@14"
+SCHEMA = "relay-kit/cockpit@15"
 OUT_FILES = {"index.html", "cockpit.json"}
 BUDGET_FILE = "governance/budget.jsonl"
 SETTINGS_FILE = "governance/cockpit.json"
@@ -1847,6 +1847,19 @@ def fmt_n(n):
     return "—" if n is None else f"{n:,}"
 
 
+def count_tile(label, readout, sub="", tone="ok", scale_note="no fixed scale, so a count, not a dial", code=""):
+    """PC6Y item 4: a number with no scale is shown as a number. The dial is kept for readings with a real maximum.
+    code: the record's own term for a plainly worded label (item 5), kept in the title."""
+    return (f'<figure class="gauge count" title="{e(code + " · " if code else "")}{e(scale_note)}"><figcaption><b class="{tone}">{e(readout)}</b>'
+            f'<span>{e(label)}</span>{f"<small>{e(sub)}</small>" if sub else ""}</figcaption></figure>')
+
+
+def no_data(label, why):
+    """PC6Y item 4: a source with no data gets one short line saying why, not a full-size empty dial."""
+    return (f'<figure class="gauge nodata"><figcaption><span>{e(label)}</span><small><b class="muted">no data:</b> {e(why)}</small>'
+            f'</figcaption></figure>')
+
+
 def gauge(value, maximum, label, readout, sub="", tone="ok"):
     """A semicircular dial: needle at value/maximum (clamped); ticks every tenth."""
     frac = None if not maximum else max(0.0, min(1.0, value / maximum))
@@ -2275,6 +2288,23 @@ def ask_block(c, pr_fetched_at=None, hint=""):
 WAIT_WORD = {"owner": "draft waiting on you", "lane": "draft waiting on a lane / review", "parked": "draft parked"}   # @7, DEC-173
 RULE_NAME = {"W1": "owner-unanswered", "W2": "question-to-owner", "W3": "owner-marker", "W4": "reviewed-still-draft",
              "L1": "review-requested", "L2": "lane-iterating", "L3": "review-blocks", "P0": "parked"}
+# PC6Y item 5: the plain words the page shows; the rule code and its name go in the title attribute
+RULE_PLAIN = {"W1": "your comment is still unanswered", "W2": "it asks you a question", "W3": "its author asked for your review",
+              "W4": "reviewed, but still a draft", "L1": "a review was requested", "L2": "a lane is still working on it",
+              "L3": "a review is holding it", "P0": "parked: no rule matched"}
+RULE_TITLE = "a fixed text rule over the records, not a judgement of this page"
+
+
+def rule_code(rule):
+    """'rule W3, owner-marker', the code the plain words stand for; kept for the title attribute (PC6Y item 5)."""
+    name = RULE_NAME.get(rule)
+    return f'rule {rule or "?"}' + (f", {name}" if name else "")
+
+
+def rule_words(rule):
+    """The rule in plain words, with its code in the title (PC6Y item 5). An unknown code is shown as it is."""
+    return (f'<span class="rule" title="{e(rule_code(rule))}: {e(RULE_TITLE)}">'
+            f'{e(RULE_PLAIN.get(rule) or rule_code(rule))}</span>')
 # what the rule asks of the owner (DEC-141 fresh read 2026-11-08: "waiting on you" without the expected action confused)
 RULE_ASKS = {"W1": "a reply to your comment is still owed; nudge or close the question",
              "W2": "your answer, on the pull request", "W3": "your review, as the author asked",
@@ -2307,7 +2337,7 @@ def pr_mover(x):
         return None
     if x["draft"]:
         w = x.get("waiting") or {"on": "parked", "rule": "P0", "why": "no wait recorded"}
-        return {"on": w["on"], "why": f'draft, rule {w["rule"]} {RULE_NAME.get(w["rule"], "")}'.strip()}
+        return {"on": w["on"], "why": f'draft: {RULE_PLAIN.get(w["rule"]) or rule_code(w["rule"])} ({rule_code(w["rule"])})'}
     ci = pr_ci_state(x)
     if ci == "failure":
         return {"on": "lane", "why": "ready, but CI is failing: the author fixes it first"}
@@ -2388,9 +2418,9 @@ def pr_groups(items, ref_time, full, days):
         xs.sort(key=lambda x: str(x["updated_at"] or ""), reverse=True)
         if key == "unknown" and not xs:
             continue
-        rule = {"owner": "ready PRs whose CI passed or has no checks, and drafts the DEC-173 rules put on you",
+        rule = {"owner": "ready PRs whose CI passed or has no checks, and drafts whose recorded words put them on you",
                 "lane": "drafts a lane is iterating or a review blocks, and ready PRs whose CI is failing or running",
-                "parked": "drafts no rule matched (P0)",
+                "parked": "drafts no rule matched",
                 "unknown": "ready PRs whose CI wasn't read: missing isn't passing, so nobody is named"}[key]
         out.append(f'<p class="eyebrow dark pr-group">{e(label.upper())} · {len(xs)}</p><p class="hint pr-rule">{e(rule)}</p>'
                    + (f'<div class="pr-rows">{"".join(pr_row(x, full, ref_time) for x in xs)}</div>' if xs else '<p class="empty">None.</p>'))
@@ -2427,23 +2457,23 @@ def pr_card(x, full):
     revs = review_fold(x, full)
     other = ("not known (reviews not read)" if "reviews" in x.get("unread", []) else
              ("no reviews yet" if not x["reviews"] else "no counted reviews (only dismissed)") if not x["reviewers_counted"] else
-             ("can't tell: only a Reviewer: line claims another family (self-identified, not authenticated)"
+             ("can't tell: only a Reviewer: line claims another model family (self-identified, not authenticated)"
               if x.get("other_family_claimed") == "self-identified" and x["other_family"] is None else
-              {True: "yes", False: "no", None: "can't tell (a family is unknown)"}[x["other_family"]]))
+              {True: "yes", False: "no", None: "can't tell (a model family is unknown)"}[x["other_family"]]))
     if x["reviewers_counted"] and x.get("reviewers_self_identified"):
         other += f' · {x["reviewers_self_identified"]} of {x["reviewers_counted"]} counted reviewer(s) self-identified by a Reviewer: line'
     ci_state = pr_ci_state(x)
     ci = (ROW_CI_WORD.get(ci_state) or f'CI {ci_state}') + (f' ({", ".join(x["ci"]["failing"])})' if x["ci"]["failing"] and ci_state != "unknown" else "")
     w = x.get("waiting")
     wait = (f'<p class="pr-wait wait-{e(w["on"])}"><span class="tag {"needs" if w["on"] == "owner" else ""}">'
-            f'{e(WAIT_WORD[w["on"]])}</span> <span class="rule" title="a fixed text rule over the records, not a judgement of this page">'
-            f'rule {e(w["rule"])} {e(RULE_NAME.get(w["rule"], ""))}</span>: {e(w["why"])}'
+            f'{e(WAIT_WORD[w["on"]])}</span> {rule_words(w["rule"])}: {e(w["why"])}'
             + (f' <span class="asks">Asked of you: {e(RULE_ASKS[w["rule"]])}.</span>' if w["rule"] in RULE_ASKS else "") + "</p>") if w else ""
     # same state word as the collapsed row ("ready", not "open") and timestamps in the row's format (0JJP items 1, 3)
     return (f'<article class="card pr pr-{e(st)}"><header><span class="badge pr-st">{e(PR_STATE_WORD.get(st, st))}</span>{link}'
             f'<span class="date">updated {e(ts_short(x["updated_at"]))}</span></header>{title}'
             f'<div class="btns">{by}{missing}</div>{wait}{secs}{revs}'
-            f'<dl><dt>Other family</dt><dd>{e(other)} · author family '
+            f'<dl><dt title="other family: a reviewer from another model family than the author\'s">Reviewed by another model family</dt>'
+            f'<dd>{e(other)} · the author\'s model family: '
             f'{e(x["author_family"] or "unknown")}</dd><dt>CI</dt><dd>{e(ci)}</dd><dt>Read</dt><dd><span class="nowrap">{e(ts_short(x["read_at"]))}</span>'
             f' · last changed <span class="nowrap">{e(ts_short(x["changed_at"]))}</span></dd></dl></article>')
 
@@ -2457,10 +2487,10 @@ def family_label(r):
     """'copilot (inferred from login)', 'claude (self-identified)', or 'unsigned' (no Reviewer: line and no mapping).
     A Reviewer: line is the reviewer's own word, not an authenticated identity (P-01; Kate 6 on #33)."""
     if r.get("family") and r.get("family_source") == "signed":
-        return f'{r["family"]} (self-identified)'
+        return f'model family {r["family"]} (self-identified)'
     if r.get("family"):
-        return f'{r["family"]} (inferred from login)'
-    return "self-identified, family unknown" if r.get("signed") else "unsigned"
+        return f'model family {r["family"]} (inferred from login)'
+    return "self-identified, model family unknown" if r.get("signed") else "unsigned"
 
 
 def who_label(r):
@@ -2536,7 +2566,28 @@ SURFACES = [("overview", "◈", "Overview"), ("intake", "✳", "Idea intake"), (
             ("lanes", "▦", "Project lanes"), ("run", "◇", "Run commitments"), ("review", "◷", "Review"),
             ("prs", "⇄", "Pull requests"), ("status", "☷", "Status"), ("actions", "☐", "Actions"),
             ("coordination", "≋", "Coordination")]
+# PC6Y item 1 (Kate's proposal, G41M finding 3): five groups instead of thirteen equal links. A surface not named here
+# (an added one, such as research or readouts) joins Readouts; "system" stays last.
+NAV_GROUPS = [("today", "Today", ["overview", "actions"]),
+              ("decide", "Decide", ["choices", "questions", "intake"]),
+              ("work", "Work", ["lanes", "run", "review", "prs"]),
+              ("readouts", "Readouts", ["status"]),
+              ("system", "System", ["budget", "topology", "coordination"])]
 CREDIT = "design after the Cockpit v0.4 prototype (2026-11-04)"
+
+
+def nav_groups(surfaces):
+    """Group (key, icon, title, number) by NAV_GROUPS; unnamed surfaces join Readouts, in their given order."""
+    named = {k for _, _, ks in NAV_GROUPS for k in ks}
+    by = {k: (k, i, t, n) for n, (k, i, t) in enumerate(surfaces, 1)}
+    out = []
+    for g, label, ks in NAV_GROUPS:
+        items = [by[k] for k in ks if k in by]
+        if g == "readouts":
+            items += [by[k] for k, _, _ in surfaces if k not in named]
+        if items:
+            out.append((g, label, items))
+    return out
 
 
 def head(n, eyebrow, title, lede, tag):
@@ -2660,7 +2711,96 @@ def actions_line(data):
     oldest = max((it.get("age_days") or 0 for fl in ac["files"] for it in fl["items"] if not it["done"]), default=None)
     return (f'<p class="status-line"><a class="subtle-link" href="#actions" data-goto="actions">Actions ↗</a> '
             f'<b class="{"warn" if ac["open"] else ""}">{ac["open"]} open</b> for you'
-            + (f', the oldest since {oldest} days before the newest record' if oldest else "") + f' · {ac["done"]} done</p>')
+            + (f', the oldest written {oldest} days before the newest record' if oldest else "") + f' · {ac["done"]} done</p>')
+
+
+TODAY_SHOWN = 6
+TODAY_KIND_ORDER = {"choice": 0, "action": 1, "draft": 2}
+TODAY_RULE = ("Order, a fixed rule: what other open records wait on (most first); then due within 7 days (soonest first); "
+              "then oldest, counted to the newest record (choice: its date; action: its since; draft: last update); "
+              "ties by kind, then id.")
+
+
+def today_items(data):
+    """PC6Y item 2: one list of what needs the owner, merged from the open choices, the open hand-kept actions and the
+    drafts the prs@4 rules put on the owner, ranked by TODAY_RULE. Each item carries a human summary first and its id
+    second. Reads only what build() already put in the data; adds no field to cockpit.json."""
+    full = data["query"]["content"] == "full"
+    as_of = parse_ts(data.get("as_of"))
+    out = []
+    for x in data.get("choices") or []:
+        summary = x.get("text") or x.get("title") if full else None
+        out.append({"kind": "choice", "id": str(x["id"]), "label": f'choice · {x["kind"]}',   # matches the head's count (J6V4 4)
+                    "summary": summary or f'{x["kind"]} · {x.get("status") or "open"}',
+                    "waiting": len(x.get("waiting_on_it") or []), "due_in": None, "age": x.get("age_days"),
+                    "goto": "choices", "card": f'{x["kind"]}:{x["id"]}', "url": None})
+    ac = data.get("actions") or {}
+    for fl in ac.get("files") or [] if ac.get("present") else []:
+        for it in fl["items"]:
+            if it["done"]:
+                continue
+            dd = it.get("days_to_due")
+            out.append({"kind": "action", "id": f'{fl["file"]}:{it["line"]}', "label": "action",
+                        "summary": it.get("text") if full and it.get("text") else f'Action, line {it["line"]} (text left out)',
+                        "waiting": 0, "due_in": dd if isinstance(dd, int) and dd <= 7 else None, "age": it.get("age_days"),
+                        "goto": "actions", "card": None, "url": None})
+    pr = data.get("pull_requests") or {}
+    updated = {(i["repo"], i["number"]): i.get("updated_at") for i in pr.get("items") or []}
+    for d in pr.get("drafts_waiting_on_owner") or [] if pr.get("present") else []:
+        t = parse_ts(updated.get((d["repo"], d["number"])))
+        out.append({"kind": "draft", "id": f'{d["repo"]}#{d["number"]}', "label": "draft PR",
+                    "summary": (d.get("title") if full and d.get("title") else "Draft pull request")
+                    + (f' · needs: {RULE_ASKS[d["rule"]]}' if d.get("rule") in RULE_ASKS else ""),
+                    "waiting": 0, "due_in": None, "age": max((as_of - t).days, 0) if as_of and t else None,
+                    "goto": "actions", "card": None, "url": d.get("url")})
+
+    def key(i):
+        return (-i["waiting"], i["due_in"] is None, i["due_in"] if i["due_in"] is not None else 0,
+                i["age"] is None, -(i["age"] or 0), TODAY_KIND_ORDER[i["kind"]], i["id"])
+    return sorted(out, key=key)
+
+
+def today_panel(data):
+    """Overview's one ranked Today list. The count in the head equals the items listed, or the list says how many are
+    below the cut and where they are; a partial drafts read is said, not shown as a clean count (P-06)."""
+    items = today_items(data)
+    shown = items[:TODAY_SHOWN]
+    n = {k: sum(1 for i in items if i["kind"] == k) for k in TODAY_KIND_ORDER}
+    rows = []
+    for rank, i in enumerate(shown, 1):
+        why = []
+        if i["waiting"]:
+            why.append(f'{i["waiting"]} open record{"" if i["waiting"] == 1 else "s"} wait on it')
+        if i["due_in"] is not None:
+            why.append(f'due in {i["due_in"]} d' if i["due_in"] >= 0 else f'due {-i["due_in"]} d ago')
+        why.append(f'{i["age"]} d old' if i["age"] is not None else "age not known")
+        attrs = (f'href="{e(i["url"])}" rel="noreferrer noopener"' if i["url"] else
+                 f'href="#{i["goto"]}" data-goto="{i["goto"]}"' + (f' data-card="{e(i["card"])}"' if i["card"] else ""))
+        rows.append(f'<a class="direction today-item" {attrs}><span class="direction-num">{rank:02d}</span>'
+                    f'<span class="direction-body"><strong>{e(trunc(i["summary"], 120))}</strong>'
+                    f'<p><code>{e(i["id"])}</code> · {e(" · ".join(why))}</p></span><span class="tag">{e(i["label"])}</span></a>')
+    pr = data.get("pull_requests") or {}
+    gaps = drafts_read_gaps(pr) if pr.get("present") else ["pull requests not read"]
+    notes = []
+    if len(items) > len(shown):
+        notes.append(f'Showing the top {len(shown)} of {len(items)}; the other {len(items) - len(shown)} rank below the cut and are on '
+                     '<a class="subtle-link" href="#choices" data-goto="choices">Choices</a> and '
+                     '<a class="subtle-link" href="#actions" data-goto="actions">Actions</a>.')
+    if gaps:
+        notes.append('Drafts waiting on you may be missing: '
+                     + ("the pull request read is incomplete" if pr.get("present") else "pull requests were not read")
+                     + ' (<a class="subtle-link" href="#actions" data-goto="actions">Actions</a> says why).')
+    if not items:
+        body = ('<p class="empty">No ledger choices wait on you; the decision sheet is on Choices.</p>' if sheet_n(data)
+                else '<p class="empty">Nothing waits on you.</p>')
+    else:
+        body = f'<div class="direction-list">{"".join(rows)}</div>'
+    count = f'{len(items)}{"+" if gaps else ""}'
+    return (f'<div class="panel pad today"><div class="panel-head"><p class="eyebrow dark">TODAY · {e(count)}</p>'
+            f'<span class="hint">{n["choice"]} choice{"" if n["choice"] == 1 else "s"} · {n["action"]} action{"" if n["action"] == 1 else "s"}'
+            f' · {n["draft"]} draft{"" if n["draft"] == 1 else "s"}</span></div>'
+            f'<p class="hint today-rule">{e(TODAY_RULE)}</p>{body}'
+            + "".join(f'<p class="hint today-note">{x}</p>' for x in notes) + "</div>")
 
 
 def action_item(it, full, as_of):
@@ -2729,8 +2869,7 @@ def drafts_waiting_block(data):
         link = (f'<a class="subtle-link" href="{e(d["url"])}" rel="noreferrer noopener">{e(ref)} ↗</a>' if d.get("url") else f"<b>{e(ref)}</b>")
         title = f' <span class="dw-title">{e(d["title"])}</span>' if full and d.get("title") else ""
         asks = f'<span class="asks">Needs: {e(RULE_ASKS[d["rule"]])}.</span>' if d.get("rule") in RULE_ASKS else ""
-        items.append(f'<li class="dw"><p>{link}{title}</p><p class="action-meta"><span class="rule" title="a fixed text rule over the records, '
-                     f'not a judgement of this page">rule {e(d.get("rule") or "?")} {e(RULE_NAME.get(d.get("rule"), ""))}</span>: '
+        items.append(f'<li class="dw"><p>{link}{title}</p><p class="action-meta">{rule_words(d.get("rule"))}: '
                      f'{e(d.get("why") or "")}</p>{asks}</li>')
     body = (f'<ul class="actions drafts">{"".join(items)}</ul>' if items else
             '<p class="empty">No open draft found waiting on you in what was read.</p>' if gaps else '<p class="empty">No open draft waits on you.</p>')
@@ -2739,7 +2878,7 @@ def drafts_waiting_block(data):
                 'Pull requests shows each repository\'s last read.</p>') + body
     count = f'{len(rows)}{"+" if gaps else ""} DRAFT{"" if len(rows) == 1 and not gaps else "S"}'
     return (f'<article class="panel pad drafts-waiting">{head_}<span class="tag {"hot" if rows else "warn" if gaps else ""}">{e(count)}{" · INCOMPLETE" if gaps else ""}</span></div>'
-            f'<p class="hint">Open draft pull requests that the relay-kit/prs@4 rules (W1–W4) put on you, from {e(pr.get("file") or PRS_FILE)} '
+            f'<p class="hint">Open draft pull requests that the <span title="relay-kit/prs@4 rules W1–W4">fixed pull-request rules</span> put on you, from {e(pr.get("file") or PRS_FILE)} '
             '· fixed text rules, shown so a wrong call can be argued; every draft and its rule is on '
             '<a class="subtle-link" href="#prs" data-goto="prs">Pull requests ↗</a></p>'
             f'{body}</article>')
@@ -2796,7 +2935,7 @@ def actions_surface(data):
 DEST_KINDS = (("discuss", "Discuss"), ("read", "Read"), ("source", "Source"))
 DEST_KEY = re.compile(r"[a-z][a-z0-9-]{0,30}")
 # every element id the page itself uses: a destination surface's key becomes a section id, so it may not collide
-PAGE_IDS = {k for k, _, _ in SURFACES} | {"a", "apply", "clear", "copied", "copy", "crumb", "hyp", "pf-go", "pf-imp", "pf-out",
+PAGE_IDS = {k for k, _, _ in SURFACES} | {"a", "about", "apply", "clear", "copied", "copy", "crumb", "hyp", "pf-go", "pf-imp", "pf-out",
                                           "pf-tokens", "preflight", "settle", "settle-body", "settle-eyebrow", "settle-line",
                                           "settle-ok", "settle-title", "theme-toggle"}
 # SVG markers ("arrow-<kind>", and "<graph>-arrow-<kind>" for the authority graphs a / rec / hyp) and dialog parts
@@ -3188,10 +3327,10 @@ def render(data, generated_at=None):
     brand = data["query"].get("brand") or "relay-kit"
     allowance, burn = b.get("weekly_allowance"), b.get("burn_7d")
     if not b["present"]:
-        bg = gauge(0, None, "resource budget / 7 d", "NO RECORDS", "no budget records yet", "muted")
+        bg = no_data("resource budget / 7 d", "no budget records yet")
         budget_read = "NO RECORDS"
     elif burn is None:
-        bg = gauge(0, None, "resource budget / 7 d", "NO DATA", "no session lines in the window", "muted")
+        bg = no_data("resource budget / 7 d", "no session lines in the window")
         budget_read = "NO DATA"
     elif allowance:
         frac = burn / allowance
@@ -3199,31 +3338,30 @@ def render(data, generated_at=None):
                    "bad" if frac >= 0.9 else ("warn" if frac >= 0.7 else "ok"))
         budget_read = f"{frac:.0%}"
     else:
-        bg = gauge(0, None, "resource budget / 7 d", fmt_n(burn), "tokens · allowance unset", "muted")
+        bg = count_tile("resource budget / 7 d", fmt_n(burn), "tokens · allowance unset", "muted",
+                        "no weekly allowance is set, so there is no scale to draw a dial against")
         budget_read = "UNSET"
     kinds = c["choices_by_kind"]
-    dials = (gauge(c["choices"], max(c["choices"], 10), "choice matrix / open", str(c["choices"]),
-                   f'{kinds["decision"]} decisions · {kinds["handoff"]} handoff{"" if kinds["handoff"] == 1 else "s"} · {kinds["challenge"]} challenges',
-                   "warn" if c["choices"] else "ok")
+    # PC6Y item 4: only the budget (against its allowance) and run commitments (against open handoffs) have a scale
+    dials = (count_tile("open choices", str(c["choices"]),
+                   f'{kinds["decision"]} decision{"" if kinds["decision"] == 1 else "s"} · {kinds["handoff"]} handoff{"" if kinds["handoff"] == 1 else "s"} · '
+                   f'{kinds["challenge"]} challenge{"" if kinds["challenge"] == 1 else "s"}',
+                   "warn" if c["choices"] else "ok", code="choice matrix / open")
              + bg
-             + gauge(c["authorized_in_progress"], max(c["open_handoffs"], 1), "run commitments / authorized",
-                     str(c["authorized_in_progress"]), f'authorized & in progress · {c["pending_authorization"]} pending authorization', "ok")
-             + gauge(c["drift_flags"], max(c["drift_flags"], 5), "drift flags", str(c["drift_flags"]),
-                     f'stale proposals > {run["drift"]["drift_days"]} d · drift challenges', "bad" if c["drift_flags"] else "ok"))
-    waiting = "".join(f'<a class="direction" href="#choices" data-goto="choices" data-card="{e(x["kind"])}:{e(x["id"])}">'
-                      f'<span class="direction-num">{i:02d}</span><span class="direction-body"><strong>{e(x["id"])}</strong>'
-                      f'<p>{e(trunc(x.get("text") or x.get("title") or x["kind"] + " · " + x["status"], 120))}</p></span>'
-                      f'<span class="tag">{e(x["kind"])}</span></a>' for i, x in enumerate(data["choices"][:6], 1)) \
-        or ('<p class="empty">No ledger choices wait on you; the decision sheet is on Choices.</p>' if sheet_n(data)
-            else '<p class="empty">Nothing waits on you.</p>')
+             + (gauge(c["authorized_in_progress"], c["open_handoffs"], "run commitments / authorized",
+                      f'{c["authorized_in_progress"]} of {c["open_handoffs"]}',
+                      f'open handoffs authorized & in progress · {c["pending_authorization"]} pending authorization', "ok")
+                if c["open_handoffs"] else no_data("run commitments / authorized", "no open handoffs"))
+             + count_tile("going stale or challenged", str(c["drift_flags"]),
+                     f'proposals older than {run["drift"]["drift_days"]} d · open drift challenges', "bad" if c["drift_flags"] else "ok",
+                     code="drift flags"))
     s_overview = f"""
 <section class="section surface" id="overview">
 {head(1, "MISSION OVERVIEW", "Overview", "Generated from your records: what waits on you, what is running, what it costs, and where it drifts.", "ADVISORY ONLY")}
 <div class="dials">{dials}</div>
 {sheet_line(data)}{status_line(data)}{actions_line(data)}{readouts_lines(data)}
 <div class="overview-grid">
- <div class="panel pad"><div class="panel-head"><p class="eyebrow dark">WAITING ON YOU</p>
- <a class="subtle-link" href="#choices" data-goto="choices">Open Choices ↗</a></div><div class="direction-list">{waiting}</div></div>
+ {today_panel(data)}
  <div class="panel pad principle-panel"><p class="eyebrow dark">THE GOVERNING DISTINCTION</p>
  <div class="split-concept"><div class="concept"><span>01 / DRIFT</span><strong>Explore without obligation.</strong>
  <p>Questions, hypotheses, alternatives and uncertainty belong here.</p></div><div class="concept-divider">≠</div>
@@ -3254,12 +3392,14 @@ are never recorded and never appear here.</div>
 {head(4, "HUMAN DECISION CONSOLE", "Choices", "Proposed decisions, handoffs that need you, and open challenges, read from the records.", "CHOICE ≠ COMMITMENT / ONLY YOU CAN SETTLE")}
 <div class="stats-row">{stat("DECISIONS PROPOSED", kinds["decision"], "not superseded")}{stat("HANDOFFS WAITING", kinds["handoff"], "prepared, unauthorized or to you")}
 {stat("OPEN CHALLENGES", kinds["challenge"], "not resolved")}{stat("LEDGER SYNC", "READ-ONLY", "this page appends nothing")}</div>
-<div class="notice"><b>Authority stays with your paste (DEC-019).</b> Accept, Reject and Defer write nothing. Each composes a line
+<div class="notice"><p><b>Nothing here writes.</b> Accept, Reject and Defer compose a line for you to complete and run;
+until you run it, nothing has changed (DEC-019). <a class="subtle-link" href="#about" data-about="1">About this page</a></p>
+<details class="notice-more"><summary>How the lines work</summary><p>Each choice composes a line
 into <i>To apply</i>: a <code>relay-kit ledger append</code> command for decisions and challenges, a <code>relay-kit handoff set</code>
 command for handoffs. <b>You supply the justification:</b> every line carries <code>&lt;&lt;REQUIRED: …&gt;&gt;</code>
 placeholders for the decider, your words (basis) and where you said them (locator), and the ledger check refuses a line that
 still holds one. The page never fills in who decided or why. Replace them, copy, and run the line in your records with
-<code>RELAYKIT_ACTOR={e(data["owner"])}</code>, which records you as the writer. Until you do, nothing has changed.</div>
+<code>RELAYKIT_ACTOR={e(data["owner"])}</code>, which records you as the writer.</p></details></div>
 <div class="choices-grid"><div class="cards">{sheet_block(data.get("sheet"))}{cards}</div>
 <aside class="apply panel"><p class="eyebrow dark">TO APPLY</p><textarea id="apply" spellcheck="false" aria-label="Lines to apply"
 placeholder="Choose Accept, Reject or Defer on an item, or add a sheet answer."></textarea>
@@ -3519,8 +3659,19 @@ was measured; distributions, not means; unknown, never zero. {" ".join(e(n) for 
     surfaces += [(ro["surface"]["key"], "☰", ro["surface"]["title"])] if ro else []
     s_dest = destinations_surface(dest, len(SURFACES) + 1) if dest else ""
     s_ro = readouts_surface(data, len(surfaces)) if ro else ""
-    nav = "".join(f'<a class="nav-link" href="#{e(k)}" data-goto="{e(k)}" data-name="{e(t)}"><span class="nav-icon">{i}</span>{e(t)}'
-                  f'<span class="nav-kbd">{n:02d}</span></a>' for n, (k, i, t) in enumerate(surfaces, 1))
+    groups = nav_groups(surfaces)
+    nav = "".join(f'<p class="nav-group">{e(label)}</p>'
+                  + "".join(f'<a class="nav-link" href="#{e(k)}" data-goto="{e(k)}" data-name="{e(t)}" data-group="{g}">'
+                            f'<span class="nav-icon">{i}</span>{e(t)}</a>' for k, i, t, n in items)
+                  for g, label, items in groups)
+    # phone (PC6Y item 1): five labelled tabs fixed at the bottom; each opens its group's first surface, and a short
+    # switcher under the top bar lists the group's surfaces
+    tabbar = ('<nav class="tabbar" aria-label="Surface groups">'
+              + "".join(f'<a class="tab" href="#{e(items[0][0])}" data-goto="{e(items[0][0])}" data-tab="{g}">{e(label)}</a>'
+                        for g, label, items in groups) + '</nav>')
+    switchers = "".join(f'<nav class="switcher" data-for="{g}" aria-label="{e(label)} surfaces" hidden>'
+                        + "".join(f'<a class="sw-link" href="#{e(k)}" data-goto="{e(k)}">{e(t)}</a>' for k, _, t, _ in items)
+                        + '</nav>' for g, label, items in groups if len(items) > 1)
     limits = "".join(f"<li>{e(x)}</li>" for x in data["limits"])
     unread = (f'<p class="hint">Unreadable: {e(", ".join(str(u["path"]) for u in data["unreadable"]))}</p>' if data["unreadable"] else "")
     q = data["query"]
@@ -3541,6 +3692,19 @@ was measured; distributions, not means; unknown, never zero. {" ".join(e(n) for 
     gen_label = (f'page generated <time datetime="{e(generated_at)}">{e(generated_at[:16].replace("T", " "))} UTC</time>'
                  f'<span class="age-now" data-ts="{e(generated_at)}"></span> · ages in this header and on Pull requests are counted to this time; other surfaces count to the newest record · '
                  if generated_at else "page generation time not given · ")
+    prov_full = f'{gen_label}{snap_label}newest record {e(data["as_of"] or "(no timestamps)")} · {e("lane " + q["lane"] if q["lane"] else "all lanes")} · {"full text" if q["content"] == "full" else "metadata only, no body text"}'
+    # PC6Y item 3: at phone width the provenance is one line (revision, generation age, newest record); the full
+    # line is in the About disclosure, which every surface reaches from the top bar
+    if sn.get("revision"):
+        short_rev = f'rev {e(sn["revision"][:7])}' + (' <b class="warn">+ uncommitted</b>' if sn.get("uncommitted")
+                                                      else ' <b class="warn">tree ?</b>' if sn.get("uncommitted") is None else "")
+    else:
+        short_rev = '<b class="warn">rev unknown</b>'
+    # J6V4 finding 6: the newest-record date leads, since an ellipsis cuts the end of the line
+    prov_short = (f'<span class="prov-short">newest {e((data["as_of"] or "?")[:10])} · {short_rev} · '
+                  + (f'built {e(generated_at[:10])}<span class="age-now" data-ts="{e(generated_at)}"></span>' if generated_at else "built ?")
+                  + '</span>')
+    about_link = '<a class="about-link subtle-link" href="#about" data-about="1">About</a>'
     chips = "".join(f'<a class="tag warn stale-chip" href="#{e(f["goto"])}" data-goto="{e(f["goto"])}" title="{e(f["what"])}, '
                     f'{e(f["at"])}; older than the {fresh["limit"]}-day stale limit">{e(f["label"])} {e(f["age"])} old</a>'
                     for f in fresh["sources"] if f["stale"])
@@ -3561,24 +3725,27 @@ was measured; distributions, not means; unknown, never zero. {" ".join(e(n) for 
 <aside class="sidebar"><div class="brand"><span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 44 44"><circle cx="22" cy="22" r="19" fill="none" stroke="currentColor"/>
 <circle cx="22" cy="22" r="11" fill="none" stroke="currentColor" opacity=".5"/><circle cx="22" cy="22" r="3" fill="currentColor"/></svg></span>
 <span class="brand-word"><b>{e(brand)}</b><small>COCKPIT / {e(SCHEMA.split("/")[1])}</small></span></div>
-<p class="nav-title">WORKSPACE</p><nav class="nav-links" aria-label="Surfaces">{nav}</nav>
-<div class="sidebar-section"><p class="nav-title">SYSTEM</p><div class="system-badges">
+<nav class="nav-links" aria-label="Surfaces">{nav}</nav>
+<div class="sidebar-section"><p class="nav-title">THIS PAGE</p><div class="system-badges">
 <div><span class="light light-good"></span>Generated from records</div><div><span class="light light-warn"></span>Integrations not connected</div>
 <div><span class="light light-good"></span>Writes nothing</div></div></div>
 <div class="side-quote"><p class="small-caps">OPERATING PRINCIPLE</p><p>Inquiry is not authority.<br>Capture is not commitment.</p></div>
 <div class="version"><span>{e(SCHEMA)}</span><span>v{e(data["generator"]["kit_version"])}</span></div></aside>
 <div class="content-shell"><header class="topbar"><div class="breadcrumb"><span>{e(brand.upper())} COCKPIT</span><span class="slash">/</span>
 <span id="crumb">OVERVIEW</span></div><div class="topbar-right"><span class="offline-tag"><span class="light light-warn"></span>LOCAL-FIRST PREVIEW</span>
-<span class="date-label">{gen_label}{snap_label}newest record {e(data["as_of"] or "(no timestamps)")} · lane {e(q["lane"] or "all")} · content {e(q["content"])}</span>
-{f'<span class="stale-chips" aria-label="stale sources">{chips}</span>' if chips else ""}{refresh_link(data.get("refresh"))}{toggle}<a class="primary small" href="#intake" data-goto="intake">+ Capture thought</a></div></header>
+<span class="date-label">{prov_full}</span>{prov_short}{about_link}
+{f'<span class="stale-chips" aria-label="stale sources">{chips}</span>' if chips else ""}{refresh_link(data.get("refresh"))}{toggle}<a class="primary small" href="#intake" data-goto="intake">+ Capture thought</a></div>{switchers}</header>
 <main>{s_overview}{s_intake}{s_questions}{s_choices}{s_topo}{s_budget}{s_lanes}{s_run}{s_review}{s_prs}{s_status}{s_actions}{s_coord}{s_dest}{s_ro}</main>
-<footer class="section"><p class="mini-label">WHAT THIS PAGE CAN'T TELL YOU</p><ul>{limits}</ul>{unread}
+<footer class="section"><details class="about" id="about"><summary><span class="mini-label">ABOUT THIS PAGE</span>
+What it can't tell you ({len(data["limits"])}), where it came from, and privacy</summary>
+<p class="mini-label">WHERE THIS PAGE CAME FROM</p><p class="hint prov-about">{prov_full}</p>
+<p class="mini-label">WHAT THIS PAGE CAN'T TELL YOU</p><ul>{limits}</ul>{unread}
 <p class="hint">{e(SCHEMA)} · relay-kit {e(data["generator"]["kit_version"])} · owner {e(data["owner"])} · data: cockpit.json beside this page ·
 {e(CREDIT)}.</p>
 <p class="hint"><b>Privacy:</b> this page and cockpit.json hold your records{"' text" if full else " (metadata: no bodies, but thread links, session ids, actor names and file paths remain)"}.
 <code>--content metadata</code> is redaction, not publication safety. Serving it from a domain needs authentication on both
-index.html and cockpit.json; <code>noindex</code> is not access control.</p></footer></div></div>
-{modal}<script>{JS}</script></body></html>
+index.html and cockpit.json; <code>noindex</code> is not access control.</p></details></footer></div></div>
+{tabbar}{modal}<script>{JS}</script></body></html>
 """
 
 
@@ -3672,14 +3839,16 @@ button:focus-visible,a:focus-visible,input:focus-visible,textarea:focus-visible,
 code{font-family:var(--mono);font-size:.9em;color:var(--teal)}h1,h2,h3,p{margin-top:0}
 .shell{min-height:100vh;display:grid;grid-template-columns:248px minmax(0,1fr)}
 .sidebar{height:100vh;position:sticky;top:0;display:flex;flex-direction:column;border-right:1px solid var(--line);padding:24px 16px 18px;background:var(--sunk);overflow-y:auto}
-.brand{display:flex;align-items:center;gap:9px;padding:0 13px;margin-bottom:36px}.brand-mark{width:40px;height:40px;color:var(--mark);display:flex}
+.brand{display:flex;align-items:center;gap:9px;padding:0 13px;margin-bottom:20px}.brand-mark{width:40px;height:40px;color:var(--mark);display:flex}
 .brand-word b{color:var(--mark-word);font-weight:660;font-size:22px;letter-spacing:-1px;line-height:1}.brand-word small{display:block;color:var(--soft);font:9px var(--mono);letter-spacing:1.45px;margin-top:6px}
 .nav-title{font:10px var(--mono);letter-spacing:1.75px;color:var(--soft);padding-left:13px;margin:0 0 10px}
 .nav-links{display:flex;flex-direction:column;gap:3px}
-.nav-link{display:flex;align-items:center;gap:13px;font-size:13px;color:var(--text-2);padding:11px 13px;border-radius:7px;border:1px solid transparent}
+.nav-link{display:flex;align-items:center;gap:13px;font-size:13px;color:var(--text-2);padding:5px 13px;border-radius:7px;border:1px solid transparent}
 .nav-link:hover{color:var(--text);background:var(--field)}.nav-link.active{color:var(--text);background:var(--teal-bg);border-color:var(--teal-deep)}
 .nav-icon{width:17px;text-align:center;font-size:16px;color:var(--muted)}.nav-link.active .nav-icon{color:var(--teal)}
-.nav-kbd{margin-left:auto;font:10px var(--mono);color:var(--soft)}
+.nav-group{font:10px var(--mono);letter-spacing:1.75px;text-transform:uppercase;color:var(--soft);padding-left:13px;margin:10px 0 2px}.nav-group:first-child{margin-top:0}
+@media (max-height:900px) and (min-width:761px){.side-quote{display:none}.sidebar-section{margin-top:16px}}
+.tabbar,.switcher{display:none}
 .sidebar-section{margin-top:32px}.system-badges{display:grid;gap:10px;padding:5px 13px;color:var(--muted);font:11px var(--mono)}
 .system-badges>div{display:flex;align-items:center;gap:9px}
 .light{display:inline-block;width:6px;height:6px;border-radius:50%;flex-shrink:0}.light-good{background:var(--ok);box-shadow:0 0 9px var(--ok)}.light-warn{background:var(--gold)}
@@ -3692,6 +3861,9 @@ border-bottom:1px solid var(--line);background:color-mix(in srgb,var(--bg) 93%,t
 .breadcrumb{display:flex;gap:12px;align-items:center;letter-spacing:1.1px;font:11px var(--mono);color:var(--text)}.slash{color:var(--soft)}
 .topbar-right{display:flex;flex-wrap:wrap;align-items:center;gap:8px 20px}
 .offline-tag{color:var(--gold);font:10px var(--mono);letter-spacing:.8px;display:flex;align-items:center;gap:8px}.date-label{color:var(--text-2);font:11px var(--mono)}
+.prov-short{display:none;color:var(--text-2);font:10px var(--mono);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0;flex:1 1 0}
+.about-link{font:11px var(--mono)}.about>summary{cursor:pointer;color:var(--text-2)}.about>summary .mini-label{margin-right:8px}
+.about[open]>summary{margin-bottom:8px}.notice p{margin:0}.notice-more{margin-top:6px}.notice-more>summary{cursor:pointer}.notice-more p{margin:6px 0 0}
 .primary,.secondary{border:1px solid transparent;display:inline-flex;align-items:center;justify-content:center;gap:6px;border-radius:5px;min-height:40px;padding:9px 16px;font-size:12px;font-weight:650;white-space:nowrap}
 .primary{color:var(--on-teal);background:var(--teal)}.primary:hover{background:var(--teal-hi)}.small{min-height:36px;padding:7px 13px;font-size:12px}
 .secondary{border-color:var(--border-strong);color:var(--text);background:var(--field)}.secondary:hover{background:var(--field-hover);border-color:var(--border-hover)}
@@ -3711,7 +3883,8 @@ border-bottom:1px solid var(--line);background:color-mix(in srgb,var(--bg) 93%,t
 .g-track{fill:none;stroke:var(--line);stroke-width:9}.g-fill{fill:none;stroke-width:9}
 .g-fill.ok{stroke:var(--teal)}.g-fill.warn{stroke:var(--gold)}.g-fill.bad{stroke:var(--coral)}.g-fill.muted{stroke:var(--soft)}
 .g-ticks line{stroke:var(--soft);stroke-width:1.2}.g-needle{stroke:var(--text);stroke-width:2.5;stroke-linecap:round}.g-hub{fill:var(--text)}
-.gauge figcaption{display:flex;flex-direction:column}.gauge figcaption b{font:560 26px/1.3 var(--display);letter-spacing:-1px}
+.gauge figcaption{display:flex;flex-direction:column}.gauge.count,.gauge.nodata{display:flex;align-items:center;justify-content:center}
+.gauge.count figcaption b{font-size:40px}.gauge.nodata{align-self:start}.gauge.nodata small b{font:inherit;font-weight:600;letter-spacing:0}.gauge figcaption b{font:560 26px/1.3 var(--display);letter-spacing:-1px}
 .gauge figcaption span{font:10px var(--mono);letter-spacing:1px;text-transform:uppercase;color:var(--muted)}.gauge small{font-size:12px;color:var(--muted)}
 b.ok{color:var(--teal)}b.warn{color:var(--gold)}b.bad{color:var(--coral)}b.muted{color:var(--muted)}
 .stats-row{margin:0 0 18px;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}
@@ -3719,6 +3892,7 @@ b.ok{color:var(--teal)}b.warn{color:var(--gold)}b.bad{color:var(--coral)}b.muted
 .stat-label{font:10px var(--mono);letter-spacing:1px;color:var(--muted);margin:0}.stat strong{display:block;font-size:24px;font-weight:560;letter-spacing:-.6px;line-height:1.5;color:var(--text);overflow-wrap:anywhere}
 .stat small{font-size:12px;color:var(--muted)}
 .overview-grid{display:grid;grid-template-columns:minmax(0,1.45fr) minmax(280px,1fr);gap:16px}
+.today-rule{margin:2px 0 10px;font-size:.85em}.today-note{margin:8px 0 0}.today-item p code{font-size:.9em;overflow-wrap:anywhere}
 .direction-list{display:flex;flex-direction:column}.direction{padding:12px 0;border-top:1px solid var(--line);display:flex;align-items:flex-start;gap:13px}
 .direction-num{font:11px var(--mono);color:var(--muted);margin-top:2px;min-width:26px}.direction-body{flex:1;min-width:0}
 .direction-body strong{font:600 13px var(--mono)}.direction-body p{font-size:13px;color:var(--text-2);margin:3px 0 0;line-height:1.5;overflow-wrap:anywhere}
@@ -3854,8 +4028,14 @@ table.md{margin:6px 0 10px}table.md td:first-child{font-family:inherit;white-spa
  .dials,.stats-row,.principles{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media (max-width:760px){.shell{display:block}.sidebar{position:static;height:auto;padding:12px 16px;border-right:none;border-bottom:1px solid var(--line)}
  .brand{margin-bottom:10px;padding:0}.nav-title,.sidebar-section,.side-quote,.version{display:none}
- .nav-links{flex-direction:row;overflow-x:auto;gap:4px;padding-bottom:4px}.nav-link{padding:8px 10px;white-space:nowrap}.nav-kbd{display:none}
- .topbar{position:static;padding:10px 16px}.section{padding:20px 16px 4px}.date-label{font-size:10px}
+ .nav-links{display:none}body{padding-bottom:64px}
+ .tabbar{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));position:fixed;left:0;right:0;bottom:0;z-index:30;background:var(--sunk);border-top:1px solid var(--border)}
+ .tab{min-height:52px;display:flex;align-items:center;justify-content:center;font:600 12px var(--mono);color:var(--text-2);border-top:3px solid transparent}
+ .tab.active{color:var(--teal);border-top-color:var(--teal);background:var(--teal-bg)}
+ .switcher:not([hidden]){display:flex;flex-wrap:wrap;gap:4px;width:100%;padding-top:2px}.sw-link{padding:8px 10px;white-space:nowrap;font-size:13px;color:var(--text-2);border:1px solid var(--border);border-radius:16px}
+ .sw-link.active{color:var(--text);background:var(--teal-bg);border-color:var(--teal-deep)}
+ .topbar{position:static;padding:10px 16px}.section{padding:20px 16px 4px}.date-label,.offline-tag{display:none}
+ .prov-short{display:block;flex:1 1 calc(100% - 64px)}.topbar-right{width:100%;gap:8px 12px}
  table,thead,tbody,tr,td{display:block}thead{display:none}tr{border-bottom:1px solid var(--border);padding:4px 0}
  td{border:none;padding:2px 4px}td::before{content:attr(data-h) ": ";color:var(--muted);font:10px var(--mono)}td:first-child{white-space:normal}
  dl{grid-template-columns:1fr}dt{margin-top:4px}.ds-row{grid-template-columns:1fr}.edition{padding:16px}}
@@ -3869,14 +4049,22 @@ JS = """
  var d=document,$=function(s){return [].slice.call(d.querySelectorAll(s))};d.documentElement.classList.add('js');
  var names={};$('.nav-link').forEach(function(a){names[a.getAttribute('data-goto')]=a.getAttribute('data-name')});
  var land=(d.body&&d.body.getAttribute&&d.body.getAttribute('data-landing'))||'overview';
+ var grp={};$('.nav-link').forEach(function(a){grp[a.getAttribute('data-goto')]=a.getAttribute('data-group')});
  function show(n){if(!names[n])n=names[land]?land:'overview';$('.surface').forEach(function(s){s.hidden=s.id!==n});
-  $('.nav-link').forEach(function(a){a.classList.toggle('active',a.getAttribute('data-goto')===n)});
-  d.getElementById('crumb').textContent=names[n].toUpperCase();window.scrollTo(0,0)}
- function go(n){show(n);try{history.replaceState(null,'','#'+n)}catch(e){}}
+  $('.nav-link,.sw-link').forEach(function(a){a.classList.toggle('active',a.getAttribute('data-goto')===n)});
+  var g=grp[n];$('.tab').forEach(function(t){t.classList.toggle('active',t.getAttribute('data-tab')===g)});
+  $('.switcher').forEach(function(s){s.hidden=s.getAttribute('data-for')!==g});
+  d.getElementById('crumb').textContent=names[n].toUpperCase();window.scrollTo(0,0);return n}
+ // PC6Y item 1: each move is a history entry, so the back button returns to the surface you came from
+ var here=null;function go(n){var to=show(n);if(to!==here){try{history.pushState(null,'','#'+to)}catch(e){}}here=to}
+ window.addEventListener('popstate',function(){here=show((location.hash||'').slice(1))});
  function flash(key){var c=d.querySelector('.card[data-key="'+key.replace(/"/g,'')+'"]');if(c){c.scrollIntoView({block:'center'});c.classList.add('flash');setTimeout(function(){c.classList.remove('flash')},1600)}}
  $('[data-goto]').forEach(function(a){a.addEventListener('click',function(ev){ev.preventDefault();go(a.getAttribute('data-goto'));
   var k=a.getAttribute('data-card');if(k)flash(k)})});
- show((location.hash||'').slice(1));
+ here=show((location.hash||'').slice(1));
+ // PC6Y item 3: the full caveats live in one About disclosure; any About link opens it where you are
+ $('[data-about]').forEach(function(a){a.addEventListener('click',function(ev){ev.preventDefault();var ab=d.getElementById('about');
+  if(ab){ab.open=true;if(ab.scrollIntoView)ab.scrollIntoView({block:'start'})}})});
  // one clock (A9JM item 1): every age on the page is counted at build time to the generation time; only the
  // generation time itself is aged here, to the browser's now, so you can see how old the page is
  $('.age-now').forEach(function(a){var t=Date.parse(a.getAttribute('data-ts'));if(isNaN(t))return;var h=(Date.now()-t)/36e5;
