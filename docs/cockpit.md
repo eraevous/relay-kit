@@ -365,7 +365,8 @@ unknown, not unlimited. Nothing enforces it.
 - Decide: the authority diagram shows only recorded delegation (`delegates_to`); text-matched
   edges and the owner → coordinator → lane lines live in a closed overlay labelled hypothesised.
   Nothing executable (permissions, routing, commands) is derived from either graph.
-- Supply a justification: decider, basis and locator are always left for the owner.
+- Supply a justification: the basis is always the owner's words; the decider and locator come only
+  from what the owner typed on the card.
 - Show idea intake it can't read: that surface says "not wired to records yet" instead of showing
   placeholder content. (Questions is wired since @2: open challenges with `"kind": "question"`.)
 

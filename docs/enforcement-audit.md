@@ -74,6 +74,7 @@ Counts by primary label (28 rules): `enforced` 16 (rows 1, 4, 5, 9, 10, 11, 15, 
 
 1. **AGENTS.md describes cockpit and MCP as "in-review" at `cockpit@1`, but `cockpit@4` and `mcp@1` are on main, and the promised requirement records were never appended.** `.aec/records.jsonl` has `RK-R-export@1` only; eight of nine contracts in `governance/contracts.json` have no requirement record, although AGENTS.md says records hold "the requirements behind each contract".
    *Proposed fix:* append `RK-R-cockpit@1` and `RK-R-mcp@1` (provisional, `implemented_by code:` the two modules) and reword the AGENTS.md sentence to present tense; or drop the sentence and say which contracts have records.
+   *Since the audit (2026-12-04):* AGENTS.md now says which contracts have records and that cockpit and mcp have none. No record was appended: that half stays open.
 2. **Release availability (informational, not a rule mismatch).** `telosmith.yml` says "change the ref only to a release >= v0.5.0 or a commit you have reviewed". The audit found only `v0.4.0` and `v0.4.1` tags; the workflow uses commit `c5ed7af92584`.
    No policy change is required: the release threshold applies to future releases, and the reviewed-commit alternative remains available.
 3. **P-07's name scan never runs in CI.** `prepublish_scan.py` reads `.private-names`, which `.gitignore` excludes, so the CI step checks emails, links and tokens only and prints "names not checked". `governance/purpose.md` says "a pre-publish scan" without this limit.
@@ -88,6 +89,7 @@ Counts by primary label (28 rules): `enforced` 16 (rows 1, 4, 5, 9, 10, 11, 15, 
    *Since the audit (2026-11-24):* fixed. Case "governance: pyproject.toml and tools/__init__.py state the same version (CONTRIBUTING)", now `enforced`. Rows 3 and 14 of the table above keep their audit-time labels.
 7. **Residual cockpit docs tension (CH-035 §6 follow-up).** The "Questions" and PR-fetch statements were reconciled (`docs/cockpit.md` lines 87–90 and 281–284 now say opt-in build-time fetching; line 290 says Questions is wired since @2). One soft contradiction remains: "What it never does" says "decider, basis and locator are always left for the owner" (line 288) while the Choices section says the page fills the decider "which it remembers in this browser" (line 128).
    *Proposed fix:* reword line 288 to "never invents a justification: basis is always yours; decider and locator come only from what you typed".
+   *Since the audit (2026-12-04):* fixed. "What it never does" now says the basis is always the owner's words and the decider and locator come only from what the owner typed on the card.
 8. **The outside-review rule (row 2) is the heaviest rule in the repo and is wholly procedural.** The cockpit shows reviewer families but states no rule. That is consistent with the design ("any rule about how many reviews are needed is yours"), so this is a label, not a defect: the PR template could carry a "Review: contract/check/authority change? yes/no; reviewers and families" line so the gap is visible on every PR.
 
 ## What this audit did not do
