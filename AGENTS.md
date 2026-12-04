@@ -21,8 +21,10 @@ Two places hold reasons, and they do different jobs:
   agents may append provisional records and proposed decisions, never accepted ones.
 - **Ledgers** (the owner's private records repository, `governance/decisions.jsonl` and `challenges.jsonl`)
   hold cross-repo coordination and the owner's decisions. This public repo cannot read them; records cite
-  their ids as text only (for example `RK-D-ledger` lists the DEC ids that govern the kit). The in-review
-  cockpit@1 and mcp@1 get requirement records only once their code is on main.
+  their ids as text only (for example `RK-D-ledger` lists the DEC ids that govern the kit). Requirement
+  records exist so far for export@1, handoff@4 and @5, and the reading check. The other contracts in
+  `governance/contracts.json`, cockpit and mcp among them, are on main without one
+  (`docs/enforcement-audit.md`, mismatch 1).
 - **Append only.** Never edit or delete an earlier line in `.aec/records.jsonl`. To change a record, append
   the same `id` with the next `version` and a `supersedes` relation.
 
