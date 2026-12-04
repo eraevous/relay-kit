@@ -1847,6 +1847,18 @@ def fmt_n(n):
     return "—" if n is None else f"{n:,}"
 
 
+def count_tile(label, readout, sub="", tone="ok", scale_note="no fixed scale, so a count, not a dial"):
+    """PC6Y item 4: a number with no scale is shown as a number. The dial is kept for readings with a real maximum."""
+    return (f'<figure class="gauge count" title="{e(scale_note)}"><figcaption><b class="{tone}">{e(readout)}</b>'
+            f'<span>{e(label)}</span>{f"<small>{e(sub)}</small>" if sub else ""}</figcaption></figure>')
+
+
+def no_data(label, why):
+    """PC6Y item 4: a source with no data gets one short line saying why, not a full-size empty dial."""
+    return (f'<figure class="gauge nodata"><figcaption><span>{e(label)}</span><small><b class="muted">no data:</b> {e(why)}</small>'
+            f'</figcaption></figure>')
+
+
 def gauge(value, maximum, label, readout, sub="", tone="ok"):
     """A semicircular dial: needle at value/maximum (clamped); ticks every tenth."""
     frac = None if not maximum else max(0.0, min(1.0, value / maximum))
@@ -3298,10 +3310,10 @@ def render(data, generated_at=None):
     brand = data["query"].get("brand") or "relay-kit"
     allowance, burn = b.get("weekly_allowance"), b.get("burn_7d")
     if not b["present"]:
-        bg = gauge(0, None, "resource budget / 7 d", "NO RECORDS", "no budget records yet", "muted")
+        bg = no_data("resource budget / 7 d", "no budget records yet")
         budget_read = "NO RECORDS"
     elif burn is None:
-        bg = gauge(0, None, "resource budget / 7 d", "NO DATA", "no session lines in the window", "muted")
+        bg = no_data("resource budget / 7 d", "no session lines in the window")
         budget_read = "NO DATA"
     elif allowance:
         frac = burn / allowance
@@ -3309,16 +3321,21 @@ def render(data, generated_at=None):
                    "bad" if frac >= 0.9 else ("warn" if frac >= 0.7 else "ok"))
         budget_read = f"{frac:.0%}"
     else:
-        bg = gauge(0, None, "resource budget / 7 d", fmt_n(burn), "tokens · allowance unset", "muted")
+        bg = count_tile("resource budget / 7 d", fmt_n(burn), "tokens · allowance unset", "muted",
+                        "no weekly allowance is set, so there is no scale to draw a dial against")
         budget_read = "UNSET"
     kinds = c["choices_by_kind"]
-    dials = (gauge(c["choices"], max(c["choices"], 10), "choice matrix / open", str(c["choices"]),
-                   f'{kinds["decision"]} decisions · {kinds["handoff"]} handoff{"" if kinds["handoff"] == 1 else "s"} · {kinds["challenge"]} challenges',
+    # PC6Y item 4: only the budget (against its allowance) and run commitments (against open handoffs) have a scale
+    dials = (count_tile("choice matrix / open", str(c["choices"]),
+                   f'{kinds["decision"]} decision{"" if kinds["decision"] == 1 else "s"} · {kinds["handoff"]} handoff{"" if kinds["handoff"] == 1 else "s"} · '
+                   f'{kinds["challenge"]} challenge{"" if kinds["challenge"] == 1 else "s"}',
                    "warn" if c["choices"] else "ok")
              + bg
-             + gauge(c["authorized_in_progress"], max(c["open_handoffs"], 1), "run commitments / authorized",
-                     str(c["authorized_in_progress"]), f'authorized & in progress · {c["pending_authorization"]} pending authorization', "ok")
-             + gauge(c["drift_flags"], max(c["drift_flags"], 5), "drift flags", str(c["drift_flags"]),
+             + (gauge(c["authorized_in_progress"], c["open_handoffs"], "run commitments / authorized",
+                      f'{c["authorized_in_progress"]} of {c["open_handoffs"]}',
+                      f'open handoffs authorized & in progress · {c["pending_authorization"]} pending authorization', "ok")
+                if c["open_handoffs"] else no_data("run commitments / authorized", "no open handoffs"))
+             + count_tile("drift flags", str(c["drift_flags"]),
                      f'stale proposals > {run["drift"]["drift_days"]} d · drift challenges', "bad" if c["drift_flags"] else "ok"))
     s_overview = f"""
 <section class="section surface" id="overview">
@@ -3848,7 +3865,8 @@ border-bottom:1px solid var(--line);background:color-mix(in srgb,var(--bg) 93%,t
 .g-track{fill:none;stroke:var(--line);stroke-width:9}.g-fill{fill:none;stroke-width:9}
 .g-fill.ok{stroke:var(--teal)}.g-fill.warn{stroke:var(--gold)}.g-fill.bad{stroke:var(--coral)}.g-fill.muted{stroke:var(--soft)}
 .g-ticks line{stroke:var(--soft);stroke-width:1.2}.g-needle{stroke:var(--text);stroke-width:2.5;stroke-linecap:round}.g-hub{fill:var(--text)}
-.gauge figcaption{display:flex;flex-direction:column}.gauge figcaption b{font:560 26px/1.3 var(--display);letter-spacing:-1px}
+.gauge figcaption{display:flex;flex-direction:column}.gauge.count,.gauge.nodata{display:flex;align-items:center;justify-content:center}
+.gauge.count figcaption b{font-size:40px}.gauge.nodata{align-self:start}.gauge figcaption b{font:560 26px/1.3 var(--display);letter-spacing:-1px}
 .gauge figcaption span{font:10px var(--mono);letter-spacing:1px;text-transform:uppercase;color:var(--muted)}.gauge small{font-size:12px;color:var(--muted)}
 b.ok{color:var(--teal)}b.warn{color:var(--gold)}b.bad{color:var(--coral)}b.muted{color:var(--muted)}
 .stats-row{margin:0 0 18px;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}

@@ -450,6 +450,19 @@ class CockpitTests(unittest.TestCase):
         self.assertIn('<details class="notice-more">', ch)                   # the mechanics stay, one click down
         self.assertIn("&lt;&lt;REQUIRED: …&gt;&gt;", ch)
 
+    def test_gauges_have_scales(self):
+        """cockpit: a dial only where the reading has a real maximum; counts are numbers; a source with no data is one line"""
+        data, page, _ = self.build()
+        dials = page[page.index('<div class="dials">'):page.index('</div>', page.index('<div class="dials">'))]
+        self.assertEqual(dials.count('<figure class="gauge count"'), 2)              # open choices, drift flags
+        self.assertIn('<figure class="gauge nodata"><figcaption><span>resource budget / 7 d</span>', dials)
+        self.assertIn("no data:</b> no budget records yet", dials)
+        self.assertNotIn("NO RECORDS", dials)
+        n = data["counts"]["open_handoffs"]
+        self.assertTrue(n)
+        self.assertIn(f'{data["counts"]["authorized_in_progress"]} of {n}</b>', dials)  # the one dial, against its scale
+        self.assertEqual(dials.count("g-needle"), 1)
+
     def test_recorded_delegation(self):
         """cockpit: only an adopted decision with delegates_to draws a recorded delegation edge"""
         root = build_root(self.tmp / "r", recorded=True)
