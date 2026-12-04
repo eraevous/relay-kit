@@ -432,6 +432,24 @@ class CockpitTests(unittest.TestCase):
         self.assertIn("Do the thing.", ov)
         self.assertIn("1 action ·", ov)
 
+    def test_layered_caveats(self):
+        """cockpit: every caveat sits in one About disclosure in the footer, which a top-bar link reaches from any
+        surface; the phone header is one provenance line; Choices keeps one short inline warning"""
+        data, page, _ = self.build()
+        about = page[page.index('<details class="about" id="about">'):page.index("</details></footer>")]
+        for x in data["limits"]:
+            self.assertIn(ck.e(x), about)
+        self.assertEqual(page.count("WHAT THIS PAGE CAN'T TELL YOU"), 1)
+        self.assertIn("WHERE THIS PAGE CAME FROM", about)
+        self.assertIn("Privacy:", about)
+        top = page[page.index('<header class="topbar">'):page.index("</header>", page.index('<header class="topbar">'))]
+        self.assertIn('class="prov-short"', top)
+        self.assertIn('data-about="1"', top)
+        ch = page[page.index('id="choices"'):page.index('id="topology"')]
+        self.assertIn("<b>Nothing here writes.</b>", ch)
+        self.assertIn('<details class="notice-more">', ch)                   # the mechanics stay, one click down
+        self.assertIn("&lt;&lt;REQUIRED: …&gt;&gt;", ch)
+
     def test_recorded_delegation(self):
         """cockpit: only an adopted decision with delegates_to draws a recorded delegation edge"""
         root = build_root(self.tmp / "r", recorded=True)

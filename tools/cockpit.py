@@ -2906,7 +2906,7 @@ def actions_surface(data):
 DEST_KINDS = (("discuss", "Discuss"), ("read", "Read"), ("source", "Source"))
 DEST_KEY = re.compile(r"[a-z][a-z0-9-]{0,30}")
 # every element id the page itself uses: a destination surface's key becomes a section id, so it may not collide
-PAGE_IDS = {k for k, _, _ in SURFACES} | {"a", "apply", "clear", "copied", "copy", "crumb", "hyp", "pf-go", "pf-imp", "pf-out",
+PAGE_IDS = {k for k, _, _ in SURFACES} | {"a", "about", "apply", "clear", "copied", "copy", "crumb", "hyp", "pf-go", "pf-imp", "pf-out",
                                           "pf-tokens", "preflight", "settle", "settle-body", "settle-eyebrow", "settle-line",
                                           "settle-ok", "settle-title", "theme-toggle"}
 # SVG markers ("arrow-<kind>", and "<graph>-arrow-<kind>" for the authority graphs a / rec / hyp) and dialog parts
@@ -3357,12 +3357,14 @@ are never recorded and never appear here.</div>
 {head(4, "HUMAN DECISION CONSOLE", "Choices", "Proposed decisions, handoffs that need you, and open challenges, read from the records.", "CHOICE ≠ COMMITMENT / ONLY YOU CAN SETTLE")}
 <div class="stats-row">{stat("DECISIONS PROPOSED", kinds["decision"], "not superseded")}{stat("HANDOFFS WAITING", kinds["handoff"], "prepared, unauthorized or to you")}
 {stat("OPEN CHALLENGES", kinds["challenge"], "not resolved")}{stat("LEDGER SYNC", "READ-ONLY", "this page appends nothing")}</div>
-<div class="notice"><b>Authority stays with your paste (DEC-019).</b> Accept, Reject and Defer write nothing. Each composes a line
+<div class="notice"><p><b>Nothing here writes.</b> Accept, Reject and Defer compose a line for you to complete and run;
+until you run it, nothing has changed (DEC-019). <a class="subtle-link" href="#about" data-about="1">About this page</a></p>
+<details class="notice-more"><summary>How the lines work</summary><p>Each choice composes a line
 into <i>To apply</i>: a <code>relay-kit ledger append</code> command for decisions and challenges, a <code>relay-kit handoff set</code>
 command for handoffs. <b>You supply the justification:</b> every line carries <code>&lt;&lt;REQUIRED: …&gt;&gt;</code>
 placeholders for the decider, your words (basis) and where you said them (locator), and the ledger check refuses a line that
 still holds one. The page never fills in who decided or why. Replace them, copy, and run the line in your records with
-<code>RELAYKIT_ACTOR={e(data["owner"])}</code>, which records you as the writer. Until you do, nothing has changed.</div>
+<code>RELAYKIT_ACTOR={e(data["owner"])}</code>, which records you as the writer.</p></details></div>
 <div class="choices-grid"><div class="cards">{sheet_block(data.get("sheet"))}{cards}</div>
 <aside class="apply panel"><p class="eyebrow dark">TO APPLY</p><textarea id="apply" spellcheck="false" aria-label="Lines to apply"
 placeholder="Choose Accept, Reject or Defer on an item, or add a sheet answer."></textarea>
@@ -3655,6 +3657,18 @@ was measured; distributions, not means; unknown, never zero. {" ".join(e(n) for 
     gen_label = (f'page generated <time datetime="{e(generated_at)}">{e(generated_at[:16].replace("T", " "))} UTC</time>'
                  f'<span class="age-now" data-ts="{e(generated_at)}"></span> · ages in this header and on Pull requests are counted to this time; other surfaces count to the newest record · '
                  if generated_at else "page generation time not given · ")
+    prov_full = f'{gen_label}{snap_label}newest record {e(data["as_of"] or "(no timestamps)")} · lane {e(q["lane"] or "all")} · content {e(q["content"])}'
+    # PC6Y item 3: at phone width the provenance is one line (revision, generation age, newest record); the full
+    # line is in the About disclosure, which every surface reaches from the top bar
+    if sn.get("revision"):
+        short_rev = f'rev {e(sn["revision"][:7])}' + (' <b class="warn">+ uncommitted</b>' if sn.get("uncommitted")
+                                                      else ' <b class="warn">tree ?</b>' if sn.get("uncommitted") is None else "")
+    else:
+        short_rev = '<b class="warn">rev unknown</b>'
+    prov_short = (f'<span class="prov-short">{short_rev} · '
+                  + (f'built {e(generated_at[:10])}<span class="age-now" data-ts="{e(generated_at)}"></span>' if generated_at else "built ?")
+                  + f' · newest {e((data["as_of"] or "?")[:10])}</span>')
+    about_link = '<a class="about-link subtle-link" href="#about" data-about="1">About</a>'
     chips = "".join(f'<a class="tag warn stale-chip" href="#{e(f["goto"])}" data-goto="{e(f["goto"])}" title="{e(f["what"])}, '
                     f'{e(f["at"])}; older than the {fresh["limit"]}-day stale limit">{e(f["label"])} {e(f["age"])} old</a>'
                     for f in fresh["sources"] if f["stale"])
@@ -3683,15 +3697,18 @@ was measured; distributions, not means; unknown, never zero. {" ".join(e(n) for 
 <div class="version"><span>{e(SCHEMA)}</span><span>v{e(data["generator"]["kit_version"])}</span></div></aside>
 <div class="content-shell"><header class="topbar"><div class="breadcrumb"><span>{e(brand.upper())} COCKPIT</span><span class="slash">/</span>
 <span id="crumb">OVERVIEW</span></div><div class="topbar-right"><span class="offline-tag"><span class="light light-warn"></span>LOCAL-FIRST PREVIEW</span>
-<span class="date-label">{gen_label}{snap_label}newest record {e(data["as_of"] or "(no timestamps)")} · lane {e(q["lane"] or "all")} · content {e(q["content"])}</span>
+<span class="date-label">{prov_full}</span>{prov_short}{about_link}
 {f'<span class="stale-chips" aria-label="stale sources">{chips}</span>' if chips else ""}{refresh_link(data.get("refresh"))}{toggle}<a class="primary small" href="#intake" data-goto="intake">+ Capture thought</a></div>{switchers}</header>
 <main>{s_overview}{s_intake}{s_questions}{s_choices}{s_topo}{s_budget}{s_lanes}{s_run}{s_review}{s_prs}{s_status}{s_actions}{s_coord}{s_dest}{s_ro}</main>
-<footer class="section"><p class="mini-label">WHAT THIS PAGE CAN'T TELL YOU</p><ul>{limits}</ul>{unread}
+<footer class="section"><details class="about" id="about"><summary><span class="mini-label">ABOUT THIS PAGE</span>
+What it can't tell you ({len(data["limits"])}), where it came from, and privacy</summary>
+<p class="mini-label">WHERE THIS PAGE CAME FROM</p><p class="hint prov-about">{prov_full}</p>
+<p class="mini-label">WHAT THIS PAGE CAN'T TELL YOU</p><ul>{limits}</ul>{unread}
 <p class="hint">{e(SCHEMA)} · relay-kit {e(data["generator"]["kit_version"])} · owner {e(data["owner"])} · data: cockpit.json beside this page ·
 {e(CREDIT)}.</p>
 <p class="hint"><b>Privacy:</b> this page and cockpit.json hold your records{"' text" if full else " (metadata: no bodies, but thread links, session ids, actor names and file paths remain)"}.
 <code>--content metadata</code> is redaction, not publication safety. Serving it from a domain needs authentication on both
-index.html and cockpit.json; <code>noindex</code> is not access control.</p></footer></div></div>
+index.html and cockpit.json; <code>noindex</code> is not access control.</p></details></footer></div></div>
 {tabbar}{modal}<script>{JS}</script></body></html>
 """
 
@@ -3809,6 +3826,9 @@ border-bottom:1px solid var(--line);background:color-mix(in srgb,var(--bg) 93%,t
 .breadcrumb{display:flex;gap:12px;align-items:center;letter-spacing:1.1px;font:11px var(--mono);color:var(--text)}.slash{color:var(--soft)}
 .topbar-right{display:flex;flex-wrap:wrap;align-items:center;gap:8px 20px}
 .offline-tag{color:var(--gold);font:10px var(--mono);letter-spacing:.8px;display:flex;align-items:center;gap:8px}.date-label{color:var(--text-2);font:11px var(--mono)}
+.prov-short{display:none;color:var(--text-2);font:10px var(--mono);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0;flex:1 1 0}
+.about-link{font:11px var(--mono)}.about>summary{cursor:pointer;color:var(--text-2)}.about>summary .mini-label{margin-right:8px}
+.about[open]>summary{margin-bottom:8px}.notice p{margin:0}.notice-more{margin-top:6px}.notice-more>summary{cursor:pointer}.notice-more p{margin:6px 0 0}
 .primary,.secondary{border:1px solid transparent;display:inline-flex;align-items:center;justify-content:center;gap:6px;border-radius:5px;min-height:40px;padding:9px 16px;font-size:12px;font-weight:650;white-space:nowrap}
 .primary{color:var(--on-teal);background:var(--teal)}.primary:hover{background:var(--teal-hi)}.small{min-height:36px;padding:7px 13px;font-size:12px}
 .secondary{border-color:var(--border-strong);color:var(--text);background:var(--field)}.secondary:hover{background:var(--field-hover);border-color:var(--border-hover)}
@@ -3978,7 +3998,8 @@ table.md{margin:6px 0 10px}table.md td:first-child{font-family:inherit;white-spa
  .tab.active{color:var(--teal);border-top-color:var(--teal);background:var(--teal-bg)}
  .switcher:not([hidden]){display:flex;gap:4px;overflow-x:auto;width:100%;padding-top:2px}.sw-link{padding:8px 10px;white-space:nowrap;font-size:13px;color:var(--text-2);border:1px solid var(--border);border-radius:16px}
  .sw-link.active{color:var(--text);background:var(--teal-bg);border-color:var(--teal-deep)}
- .topbar{position:static;padding:10px 16px}.section{padding:20px 16px 4px}.date-label{font-size:10px}
+ .topbar{position:static;padding:10px 16px}.section{padding:20px 16px 4px}.date-label,.offline-tag{display:none}
+ .prov-short{display:block;flex:1 1 calc(100% - 64px)}.topbar-right{width:100%;gap:8px 12px}
  table,thead,tbody,tr,td{display:block}thead{display:none}tr{border-bottom:1px solid var(--border);padding:4px 0}
  td{border:none;padding:2px 4px}td::before{content:attr(data-h) ": ";color:var(--muted);font:10px var(--mono)}td:first-child{white-space:normal}
  dl{grid-template-columns:1fr}dt{margin-top:4px}.ds-row{grid-template-columns:1fr}.edition{padding:16px}}
@@ -4005,6 +4026,9 @@ JS = """
  $('[data-goto]').forEach(function(a){a.addEventListener('click',function(ev){ev.preventDefault();go(a.getAttribute('data-goto'));
   var k=a.getAttribute('data-card');if(k)flash(k)})});
  here=show((location.hash||'').slice(1));
+ // PC6Y item 3: the full caveats live in one About disclosure; any About link opens it where you are
+ $('[data-about]').forEach(function(a){a.addEventListener('click',function(ev){ev.preventDefault();var ab=d.getElementById('about');
+  if(ab){ab.open=true;if(ab.scrollIntoView)ab.scrollIntoView({block:'start'})}})});
  // one clock (A9JM item 1): every age on the page is counted at build time to the generation time; only the
  // generation time itself is aged here, to the browser's now, so you can see how old the page is
  $('.age-now').forEach(function(a){var t=Date.parse(a.getAttribute('data-ts'));if(isNaN(t))return;var h=(Date.now()-t)/36e5;
