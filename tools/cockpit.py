@@ -2536,7 +2536,28 @@ SURFACES = [("overview", "◈", "Overview"), ("intake", "✳", "Idea intake"), (
             ("lanes", "▦", "Project lanes"), ("run", "◇", "Run commitments"), ("review", "◷", "Review"),
             ("prs", "⇄", "Pull requests"), ("status", "☷", "Status"), ("actions", "☐", "Actions"),
             ("coordination", "≋", "Coordination")]
+# PC6Y item 1 (Kate's proposal, G41M finding 3): five groups instead of thirteen equal links. A surface not named here
+# (an added one, such as research or readouts) joins Readouts; "system" stays last.
+NAV_GROUPS = [("today", "Today", ["overview", "actions"]),
+              ("decide", "Decide", ["choices", "questions", "intake"]),
+              ("work", "Work", ["lanes", "run", "review", "prs"]),
+              ("readouts", "Readouts", ["status"]),
+              ("system", "System", ["budget", "topology", "coordination"])]
 CREDIT = "design after the Cockpit v0.4 prototype (2026-11-04)"
+
+
+def nav_groups(surfaces):
+    """Group (key, icon, title, number) by NAV_GROUPS; unnamed surfaces join Readouts, in their given order."""
+    named = {k for _, _, ks in NAV_GROUPS for k in ks}
+    by = {k: (k, i, t, n) for n, (k, i, t) in enumerate(surfaces, 1)}
+    out = []
+    for g, label, ks in NAV_GROUPS:
+        items = [by[k] for k in ks if k in by]
+        if g == "readouts":
+            items += [by[k] for k, _, _ in surfaces if k not in named]
+        if items:
+            out.append((g, label, items))
+    return out
 
 
 def head(n, eyebrow, title, lede, tag):
@@ -2660,7 +2681,7 @@ def actions_line(data):
     oldest = max((it.get("age_days") or 0 for fl in ac["files"] for it in fl["items"] if not it["done"]), default=None)
     return (f'<p class="status-line"><a class="subtle-link" href="#actions" data-goto="actions">Actions ↗</a> '
             f'<b class="{"warn" if ac["open"] else ""}">{ac["open"]} open</b> for you'
-            + (f', the oldest since {oldest} days before the newest record' if oldest else "") + f' · {ac["done"]} done</p>')
+            + (f', the oldest written {oldest} days before the newest record' if oldest else "") + f' · {ac["done"]} done</p>')
 
 
 def action_item(it, full, as_of):
@@ -3519,8 +3540,19 @@ was measured; distributions, not means; unknown, never zero. {" ".join(e(n) for 
     surfaces += [(ro["surface"]["key"], "☰", ro["surface"]["title"])] if ro else []
     s_dest = destinations_surface(dest, len(SURFACES) + 1) if dest else ""
     s_ro = readouts_surface(data, len(surfaces)) if ro else ""
-    nav = "".join(f'<a class="nav-link" href="#{e(k)}" data-goto="{e(k)}" data-name="{e(t)}"><span class="nav-icon">{i}</span>{e(t)}'
-                  f'<span class="nav-kbd">{n:02d}</span></a>' for n, (k, i, t) in enumerate(surfaces, 1))
+    groups = nav_groups(surfaces)
+    nav = "".join(f'<p class="nav-group">{e(label)}</p>'
+                  + "".join(f'<a class="nav-link" href="#{e(k)}" data-goto="{e(k)}" data-name="{e(t)}" data-group="{g}">'
+                            f'<span class="nav-icon">{i}</span>{e(t)}<span class="nav-kbd">{n:02d}</span></a>' for k, i, t, n in items)
+                  for g, label, items in groups)
+    # phone (PC6Y item 1): five labelled tabs fixed at the bottom; each opens its group's first surface, and a short
+    # switcher under the top bar lists the group's surfaces
+    tabbar = ('<nav class="tabbar" aria-label="Surface groups">'
+              + "".join(f'<a class="tab" href="#{e(items[0][0])}" data-goto="{e(items[0][0])}" data-tab="{g}">{e(label)}</a>'
+                        for g, label, items in groups) + '</nav>')
+    switchers = "".join(f'<nav class="switcher" data-for="{g}" aria-label="{e(label)} surfaces" hidden>'
+                        + "".join(f'<a class="sw-link" href="#{e(k)}" data-goto="{e(k)}">{e(t)}</a>' for k, _, t, _ in items)
+                        + '</nav>' for g, label, items in groups if len(items) > 1)
     limits = "".join(f"<li>{e(x)}</li>" for x in data["limits"])
     unread = (f'<p class="hint">Unreadable: {e(", ".join(str(u["path"]) for u in data["unreadable"]))}</p>' if data["unreadable"] else "")
     q = data["query"]
@@ -3561,7 +3593,7 @@ was measured; distributions, not means; unknown, never zero. {" ".join(e(n) for 
 <aside class="sidebar"><div class="brand"><span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 44 44"><circle cx="22" cy="22" r="19" fill="none" stroke="currentColor"/>
 <circle cx="22" cy="22" r="11" fill="none" stroke="currentColor" opacity=".5"/><circle cx="22" cy="22" r="3" fill="currentColor"/></svg></span>
 <span class="brand-word"><b>{e(brand)}</b><small>COCKPIT / {e(SCHEMA.split("/")[1])}</small></span></div>
-<p class="nav-title">WORKSPACE</p><nav class="nav-links" aria-label="Surfaces">{nav}</nav>
+<nav class="nav-links" aria-label="Surfaces">{nav}</nav>
 <div class="sidebar-section"><p class="nav-title">SYSTEM</p><div class="system-badges">
 <div><span class="light light-good"></span>Generated from records</div><div><span class="light light-warn"></span>Integrations not connected</div>
 <div><span class="light light-good"></span>Writes nothing</div></div></div>
@@ -3570,7 +3602,7 @@ was measured; distributions, not means; unknown, never zero. {" ".join(e(n) for 
 <div class="content-shell"><header class="topbar"><div class="breadcrumb"><span>{e(brand.upper())} COCKPIT</span><span class="slash">/</span>
 <span id="crumb">OVERVIEW</span></div><div class="topbar-right"><span class="offline-tag"><span class="light light-warn"></span>LOCAL-FIRST PREVIEW</span>
 <span class="date-label">{gen_label}{snap_label}newest record {e(data["as_of"] or "(no timestamps)")} · lane {e(q["lane"] or "all")} · content {e(q["content"])}</span>
-{f'<span class="stale-chips" aria-label="stale sources">{chips}</span>' if chips else ""}{refresh_link(data.get("refresh"))}{toggle}<a class="primary small" href="#intake" data-goto="intake">+ Capture thought</a></div></header>
+{f'<span class="stale-chips" aria-label="stale sources">{chips}</span>' if chips else ""}{refresh_link(data.get("refresh"))}{toggle}<a class="primary small" href="#intake" data-goto="intake">+ Capture thought</a></div>{switchers}</header>
 <main>{s_overview}{s_intake}{s_questions}{s_choices}{s_topo}{s_budget}{s_lanes}{s_run}{s_review}{s_prs}{s_status}{s_actions}{s_coord}{s_dest}{s_ro}</main>
 <footer class="section"><p class="mini-label">WHAT THIS PAGE CAN'T TELL YOU</p><ul>{limits}</ul>{unread}
 <p class="hint">{e(SCHEMA)} · relay-kit {e(data["generator"]["kit_version"])} · owner {e(data["owner"])} · data: cockpit.json beside this page ·
@@ -3578,7 +3610,7 @@ was measured; distributions, not means; unknown, never zero. {" ".join(e(n) for 
 <p class="hint"><b>Privacy:</b> this page and cockpit.json hold your records{"' text" if full else " (metadata: no bodies, but thread links, session ids, actor names and file paths remain)"}.
 <code>--content metadata</code> is redaction, not publication safety. Serving it from a domain needs authentication on both
 index.html and cockpit.json; <code>noindex</code> is not access control.</p></footer></div></div>
-{modal}<script>{JS}</script></body></html>
+{tabbar}{modal}<script>{JS}</script></body></html>
 """
 
 
@@ -3672,14 +3704,17 @@ button:focus-visible,a:focus-visible,input:focus-visible,textarea:focus-visible,
 code{font-family:var(--mono);font-size:.9em;color:var(--teal)}h1,h2,h3,p{margin-top:0}
 .shell{min-height:100vh;display:grid;grid-template-columns:248px minmax(0,1fr)}
 .sidebar{height:100vh;position:sticky;top:0;display:flex;flex-direction:column;border-right:1px solid var(--line);padding:24px 16px 18px;background:var(--sunk);overflow-y:auto}
-.brand{display:flex;align-items:center;gap:9px;padding:0 13px;margin-bottom:36px}.brand-mark{width:40px;height:40px;color:var(--mark);display:flex}
+.brand{display:flex;align-items:center;gap:9px;padding:0 13px;margin-bottom:20px}.brand-mark{width:40px;height:40px;color:var(--mark);display:flex}
 .brand-word b{color:var(--mark-word);font-weight:660;font-size:22px;letter-spacing:-1px;line-height:1}.brand-word small{display:block;color:var(--soft);font:9px var(--mono);letter-spacing:1.45px;margin-top:6px}
 .nav-title{font:10px var(--mono);letter-spacing:1.75px;color:var(--soft);padding-left:13px;margin:0 0 10px}
 .nav-links{display:flex;flex-direction:column;gap:3px}
-.nav-link{display:flex;align-items:center;gap:13px;font-size:13px;color:var(--text-2);padding:11px 13px;border-radius:7px;border:1px solid transparent}
+.nav-link{display:flex;align-items:center;gap:13px;font-size:13px;color:var(--text-2);padding:5px 13px;border-radius:7px;border:1px solid transparent}
 .nav-link:hover{color:var(--text);background:var(--field)}.nav-link.active{color:var(--text);background:var(--teal-bg);border-color:var(--teal-deep)}
 .nav-icon{width:17px;text-align:center;font-size:16px;color:var(--muted)}.nav-link.active .nav-icon{color:var(--teal)}
 .nav-kbd{margin-left:auto;font:10px var(--mono);color:var(--soft)}
+.nav-group{font:10px var(--mono);letter-spacing:1.75px;text-transform:uppercase;color:var(--soft);padding-left:13px;margin:10px 0 2px}.nav-group:first-child{margin-top:0}
+@media (max-height:900px) and (min-width:761px){.side-quote{display:none}.sidebar-section{margin-top:16px}}
+.tabbar,.switcher{display:none}
 .sidebar-section{margin-top:32px}.system-badges{display:grid;gap:10px;padding:5px 13px;color:var(--muted);font:11px var(--mono)}
 .system-badges>div{display:flex;align-items:center;gap:9px}
 .light{display:inline-block;width:6px;height:6px;border-radius:50%;flex-shrink:0}.light-good{background:var(--ok);box-shadow:0 0 9px var(--ok)}.light-warn{background:var(--gold)}
@@ -3854,7 +3889,12 @@ table.md{margin:6px 0 10px}table.md td:first-child{font-family:inherit;white-spa
  .dials,.stats-row,.principles{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media (max-width:760px){.shell{display:block}.sidebar{position:static;height:auto;padding:12px 16px;border-right:none;border-bottom:1px solid var(--line)}
  .brand{margin-bottom:10px;padding:0}.nav-title,.sidebar-section,.side-quote,.version{display:none}
- .nav-links{flex-direction:row;overflow-x:auto;gap:4px;padding-bottom:4px}.nav-link{padding:8px 10px;white-space:nowrap}.nav-kbd{display:none}
+ .nav-links{display:none}body{padding-bottom:64px}
+ .tabbar{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));position:fixed;left:0;right:0;bottom:0;z-index:30;background:var(--sunk);border-top:1px solid var(--border)}
+ .tab{min-height:52px;display:flex;align-items:center;justify-content:center;font:600 12px var(--mono);color:var(--text-2);border-top:3px solid transparent}
+ .tab.active{color:var(--teal);border-top-color:var(--teal);background:var(--teal-bg)}
+ .switcher:not([hidden]){display:flex;gap:4px;overflow-x:auto;width:100%;padding-top:2px}.sw-link{padding:8px 10px;white-space:nowrap;font-size:13px;color:var(--text-2);border:1px solid var(--border);border-radius:16px}
+ .sw-link.active{color:var(--text);background:var(--teal-bg);border-color:var(--teal-deep)}
  .topbar{position:static;padding:10px 16px}.section{padding:20px 16px 4px}.date-label{font-size:10px}
  table,thead,tbody,tr,td{display:block}thead{display:none}tr{border-bottom:1px solid var(--border);padding:4px 0}
  td{border:none;padding:2px 4px}td::before{content:attr(data-h) ": ";color:var(--muted);font:10px var(--mono)}td:first-child{white-space:normal}
@@ -3869,14 +3909,19 @@ JS = """
  var d=document,$=function(s){return [].slice.call(d.querySelectorAll(s))};d.documentElement.classList.add('js');
  var names={};$('.nav-link').forEach(function(a){names[a.getAttribute('data-goto')]=a.getAttribute('data-name')});
  var land=(d.body&&d.body.getAttribute&&d.body.getAttribute('data-landing'))||'overview';
+ var grp={};$('.nav-link').forEach(function(a){grp[a.getAttribute('data-goto')]=a.getAttribute('data-group')});
  function show(n){if(!names[n])n=names[land]?land:'overview';$('.surface').forEach(function(s){s.hidden=s.id!==n});
-  $('.nav-link').forEach(function(a){a.classList.toggle('active',a.getAttribute('data-goto')===n)});
-  d.getElementById('crumb').textContent=names[n].toUpperCase();window.scrollTo(0,0)}
- function go(n){show(n);try{history.replaceState(null,'','#'+n)}catch(e){}}
+  $('.nav-link,.sw-link').forEach(function(a){a.classList.toggle('active',a.getAttribute('data-goto')===n)});
+  var g=grp[n];$('.tab').forEach(function(t){t.classList.toggle('active',t.getAttribute('data-tab')===g)});
+  $('.switcher').forEach(function(s){s.hidden=s.getAttribute('data-for')!==g});
+  d.getElementById('crumb').textContent=names[n].toUpperCase();window.scrollTo(0,0);return n}
+ // PC6Y item 1: each move is a history entry, so the back button returns to the surface you came from
+ var here=null;function go(n){var to=show(n);if(to!==here){try{history.pushState(null,'','#'+to)}catch(e){}}here=to}
+ window.addEventListener('popstate',function(){here=show((location.hash||'').slice(1))});
  function flash(key){var c=d.querySelector('.card[data-key="'+key.replace(/"/g,'')+'"]');if(c){c.scrollIntoView({block:'center'});c.classList.add('flash');setTimeout(function(){c.classList.remove('flash')},1600)}}
  $('[data-goto]').forEach(function(a){a.addEventListener('click',function(ev){ev.preventDefault();go(a.getAttribute('data-goto'));
   var k=a.getAttribute('data-card');if(k)flash(k)})});
- show((location.hash||'').slice(1));
+ here=show((location.hash||'').slice(1));
  // one clock (A9JM item 1): every age on the page is counted at build time to the generation time; only the
  // generation time itself is aged here, to the browser's now, so you can see how old the page is
  $('.age-now').forEach(function(a){var t=Date.parse(a.getAttribute('data-ts'));if(isNaN(t))return;var h=(Date.now()-t)/36e5;

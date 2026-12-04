@@ -787,7 +787,7 @@ class CockpitTests(unittest.TestCase):
         self.assertEqual(json.loads(js)["destinations"], data["destinations"])
         nav = re.search(r'<nav class="nav-links"[^>]*>(.*?)</nav>', page, re.S).group(1)
         gotos = re.findall(r'data-goto="([^"]+)"', nav)
-        self.assertEqual(gotos[-1], "research")
+        self.assertEqual(gotos[gotos.index("status") + 1], "research")   # an added surface joins Readouts (PC6Y item 1)
         self.assertEqual(len(gotos), len(ck.SURFACES) + 1)
         self.assertIn('data-name="Research"', nav)
         self.assertIn(f'<span class="nav-kbd">{len(ck.SURFACES) + 1:02d}</span>', nav)
@@ -865,6 +865,25 @@ class CockpitTests(unittest.TestCase):
         self.assertEqual({i for i in ids if ck.DEST_KEY.fullmatch(i) and i not in ck.PAGE_IDS
                           and not i.startswith(ck.PAGE_ID_PREFIXES) and "arrow-" not in i}, set())
 
+    def test_nav_groups_tabs_and_history(self):
+        """cockpit: the sidebar shows five groups (Today, Decide, Work, Readouts, System); phones get five bottom tabs and a per-group switcher; moves push history (PC6Y item 1)"""
+        data, page, js = self.build()
+        nav = re.search(r'<nav class="nav-links"[^>]*>(.*?)</nav>', page, re.S).group(1)
+        self.assertEqual(re.findall(r'<p class="nav-group">([^<]+)</p>', nav), ["Today", "Decide", "Work", "Readouts", "System"])
+        self.assertEqual(re.findall(r'data-goto="overview" data-name="Overview" data-group="([a-z]+)"', nav), ["today"])
+        tabs = re.search(r'<nav class="tabbar"[^>]*>(.*?)</nav>', page, re.S).group(1)
+        self.assertEqual(re.findall(r'data-tab="([a-z]+)">([^<]+)</a>', tabs),
+                         [("today", "Today"), ("decide", "Decide"), ("work", "Work"), ("readouts", "Readouts"), ("system", "System")])
+        self.assertEqual(re.findall(r'data-goto="([^"]+)" data-tab=', tabs), ["overview", "choices", "lanes", "status", "budget"])
+        sw = dict(re.findall(r'<nav class="switcher" data-for="([a-z]+)"[^>]*>(.*?)</nav>', page, re.S))
+        self.assertNotIn("readouts", sw)   # one surface: nothing to switch between
+        self.assertEqual(re.findall(r'data-goto="([^"]+)"', sw["work"]), ["lanes", "run", "review", "prs"])
+        self.assertIn("history.pushState", page)
+        self.assertNotIn("history.replaceState", page)
+        self.assertIn("popstate", page)
+        self.assertIn("the oldest written", ck.actions_line({"actions": {"present": True, "open": 1, "done": 0,
+            "files": [{"items": [{"done": False, "age_days": 10}]}]}}))
+
     def test_destinations_absent(self):
         """cockpit: without --destinations the page and cockpit.json carry no destinations surface or data"""
         data, page, js = self.build()
@@ -872,7 +891,9 @@ class CockpitTests(unittest.TestCase):
         self.assertNotIn("DESTINATIONS", page)
         self.assertNotIn(".card.dest", page)
         nav = re.search(r'<nav class="nav-links"[^>]*>(.*?)</nav>', page, re.S).group(1)
-        self.assertEqual(re.findall(r'data-goto="([^"]+)"', nav), [k for k, _, _ in ck.SURFACES])
+        gotos = re.findall(r'data-goto="([^"]+)"', nav)
+        self.assertEqual(gotos, [k for _, _, ks in ck.NAV_GROUPS for k in ks])   # grouped order (PC6Y item 1)
+        self.assertEqual(sorted(gotos), sorted(k for k, _, _ in ck.SURFACES))     # every surface, once
 
     # ---- readouts (HO-CKPT-20261115-QR98, cockpit@11); synthetic files only ----
     RO = {"surface": {"key": "readouts", "title": "Readouts"},
@@ -919,7 +940,8 @@ class CockpitTests(unittest.TestCase):
         self.assertEqual([i["title"] for i in ro["collections"][1]["items"]], ["Deep note"])
         self.assertEqual(ro["collections"][1]["items"][0]["date_from"], "not known")   # not a git repository: no commit time
         nav = re.search(r'<nav class="nav-links"[^>]*>(.*?)</nav>', page, re.S).group(1)
-        self.assertEqual(re.findall(r'data-goto="([^"]+)"', nav)[-1], "readouts")
+        g = re.findall(r'data-goto="([^"]+)"', nav)
+        self.assertEqual(g[g.index("status") + 1], "readouts")   # in the Readouts group (PC6Y item 1)
         sec = re.search(r'<section class="section surface" id="readouts">(.*?)</section>', page, re.S).group(1)
         self.assertNotIn(HOSTILE, page)
         self.assertIn("<b>bold</b> and <code>code</code>", sec)                    # the Status markdown subset
@@ -962,7 +984,8 @@ class CockpitTests(unittest.TestCase):
         _, b, _ = self.build("ro-b", root=root, readouts=self.dest_file(self.RO, "ro4.json"), destinations=self.dest_file(self.DEST, "d2.json"))
         self.assertEqual(a, b)
         gotos = re.findall(r'data-goto="([^"]+)"', re.search(r'<nav class="nav-links"[^>]*>(.*?)</nav>', a, re.S).group(1))
-        self.assertEqual(gotos[-2:], ["research", "readouts"])
+        i = gotos.index("status")
+        self.assertEqual(gotos[i + 1:i + 3], ["research", "readouts"])
 
     def test_readouts_reader_refuses_swapped_symlink(self):
         """cockpit: a readout whose folder is swapped for a symlink after matching is read through the pinned records root and listed as not read"""
