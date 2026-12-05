@@ -92,21 +92,25 @@ OUT_FILES = {"manifest.json", "records.jsonl", "records.json"}
 HERE = pathlib.Path(__file__).resolve().parent
 
 
-def load_github():
-    spec = importlib.util.spec_from_file_location("relaykit_github_for_export", HERE / "github.py")
+def _load(name, path):
+    """A sibling script as a module, by path: these tools run both as scripts and from the package."""
+    spec = importlib.util.spec_from_file_location(name, path)
     m = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(m)
     return m
+
+
+def load_github():
+    return _load("relaykit_github_for_export", HERE / "github.py")
 
 
 GH = load_github()
 
 
 def load_lifecycle():
-    spec = importlib.util.spec_from_file_location("relaykit_lifecycle", HERE / "lifecycle.py")
-    m = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(m)
-    return m
+    return _load("relaykit_lifecycle", HERE / "lifecycle.py")
+
+
 SKILLS = HERE.parent / "skills" if (HERE.parent / "skills" / "handoff-ledger").is_dir() else HERE / "skills"
 LEDGER = SKILLS / "handoff-ledger" / "scripts" / "handoff.py"
 try:
@@ -120,10 +124,7 @@ class Refused(Exception):
 
 
 def load_ledger():
-    spec = importlib.util.spec_from_file_location("relaykit_handoff_export", LEDGER)
-    m = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(m)
-    return m
+    return _load("relaykit_handoff_export", LEDGER)
 
 
 def sha(b):
