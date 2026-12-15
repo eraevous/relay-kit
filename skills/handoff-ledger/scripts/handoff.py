@@ -7,7 +7,8 @@ record is validated before any update, with the same rules `check` uses; legal s
 moves (a wait returns only to the state it left); notes on submitted, waits and endings,
 and on any step recorded --for someone else; an output file before completed;
 single-line fields without terminal control characters (also flagged by check; list prints them escaped); log lines written inside the Log section; an actor with a session
-(claude:aec#01N4) on @2 files; and --by (or --for) matching the declared sender (sent)
+(claude:aec#01N4) on @2 files, except a ChatGPT sender's opening lines drafted from the
+owner's conversation (#323); and --by (or --for) matching the declared sender (sent)
 or recipient (acknowledged, working, completed, failed, rejected), or the owner. States are
 the A2A task states (@3, DEC-255); @1/@2 names (sent, in_progress, cancelled, blocked) are
 read through `canon` and stay valid in @1/@2 files; `set` writes only @3 names. The owner's name
@@ -408,6 +409,44 @@ def parse_actor(field):
     return m.group(1).lower(), m.group(2), (m.group(3) or "").lower() or None
 
 
+CHAT_SIDE = ("chatgpt:",)   # senders whose chat has no session id to record (#323)
+CHAT_OPENING = {"prepared", "submitted"}
+OWNER_CHAT_RE = re.compile(r"\bowner'?s? (?:direct )?(?:chatgpt )?conversation\b", re.I)
+
+
+def owner_chat_opening(meta, log):
+    """True when the file opens with a ChatGPT-side sender drafting from the owner's own
+    conversation, where no session id exists (relay-kit-private #323). Only the sender's opening
+    lines (prepared, submitted) may then go without a session; every later line, and every line
+    `set` writes, still needs one."""
+    if not log:
+        return False
+    parsed = parse_actor(log[0]["actor"])
+    if not parsed or parsed[1] or parsed[2]:
+        return False
+    base = parsed[0]
+    return (base == meta.get("from", "").lower() and base.startswith(CHAT_SIDE)
+            and log[0]["state"] == "prepared" and bool(OWNER_CHAT_RE.search(log[0]["note"] or "")))
+
+
+def chat_opening_ok(meta, log, i):
+    """Log line i (1-based) is an opening line of an owner-conversation ChatGPT sender, sessionless."""
+    if not owner_chat_opening(meta, log):
+        return False
+    opening = 0   # the sender's unbroken run of opening lines at the top of the log
+    for e in log:
+        if e["actor"].strip().lower() == log[0]["actor"].strip().lower() and canon(e["state"]) in CHAT_OPENING:
+            opening += 1
+        else:
+            break
+    return i <= opening
+
+
+def parsed_base(field):
+    parsed = parse_actor(field)
+    return parsed[0] if parsed else field
+
+
 def alias(hid):
     """Display alias: 'AEC K7QF' for HO-AEC-20261101-K7QF; @1 ids are shown as they are."""
     m = re.match(r"^HO-([A-Z0-9]{1,12})-\d{8}-(\w{4})$", hid)
@@ -583,8 +622,12 @@ def problems_in(text, stem, outputs_dir):
             if contract != "relay-kit/handoff@1":
                 if not parsed or parsed[2] or parsed[0] not in (meta.get("from", "").lower(), OWNER):
                     out.append(f"log line 1: drafted by '{e['actor']}', not the sender ({meta.get('from')}) or the owner")
-                elif parsed[0] != OWNER and not parsed[1]:
+                elif parsed[0] != OWNER and not parsed[1] and not chat_opening_ok(meta, log, i):
                     out.append(f"log line 1: actor '{e['actor']}' needs a session ('{parsed[0]}#<session id>')")
+        elif chat_opening_ok(meta, log, i):   # #323: sessionless ChatGPT sender's opening line
+            err = owner_error(meta, e["state"], parsed_base(e["actor"]))
+            if err:
+                out.append(f"log line {i}: {err}")
         else:
             err = actor_error(meta, e["state"], e["actor"], contract, e["note"])
             if err:
