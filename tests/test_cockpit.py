@@ -1,4 +1,4 @@
-"""Tests for tools/cockpit.py (relay-kit/cockpit@14). Standard library only; synthetic data only.
+"""Tests for tools/cockpit.py (relay-kit/cockpit@15). Standard library only; synthetic data only.
 
 Run alone with `python3 -m unittest discover -s tests`, or as part of tests/run_tests.py, which
 reports each test by the first line of its docstring ("cockpit: ...")."""
@@ -158,7 +158,7 @@ class CockpitTests(unittest.TestCase):
     def test_page_builds(self):
         """cockpit: the page builds self-contained, with every surface, and its data matches cockpit.json"""
         data, page, js = self.build()
-        self.assertEqual(json.loads(js)["schema"], "relay-kit/cockpit@14")
+        self.assertEqual(json.loads(js)["schema"], "relay-kit/cockpit@15")
         for sid in ("overview", "intake", "questions", "choices", "topology", "budget", "lanes", "run", "review", "prs", "status", "actions", "coordination"):
             self.assertIn(f'id="{sid}"', page)
         for bad in ("<link", "src=\"http", "src='http", "@import", "url(http"):
@@ -382,6 +382,136 @@ class CockpitTests(unittest.TestCase):
         self.assertFalse(data["actions"]["present"])
         self.assertIn("No action list. Pass <code>--actions FILE</code>", page)
 
+    def test_today_rank_rule(self):
+        """cockpit: the Today list merges choices, open actions and owner drafts, ranked by the stated rule: blockers, due soon, oldest, kind, id"""
+        def ch(cid, age, waiting=0):
+            return {"kind": "decision", "id": cid, "status": "proposed", "text": f"about {cid}", "age_days": age,
+                    "waiting_on_it": [{"id": f"W{n}"} for n in range(waiting)]}
+        data = {"query": {"content": "full"}, "as_of": "2026-11-10T00:00:00Z",
+                "choices": [ch("DEC-002", 3), ch("DEC-001", 3), ch("DEC-003", 1, waiting=2), ch("DEC-004", None), ch("DEC-005", 9, waiting=1)],
+                "actions": {"present": True, "files": [{"file": "actions/a.md", "items": [
+                    {"done": False, "line": 3, "text": "due soon", "age_days": 0, "days_to_due": 2},
+                    {"done": False, "line": 4, "text": "old", "age_days": 9, "days_to_due": 30},
+                    {"done": True, "line": 5, "text": "done", "age_days": 99, "days_to_due": None}]}]},
+                "pull_requests": {"present": True, "fetches": [{"repo": "o/r", "last_ok": "2026-11-10T00:00:00Z"}],
+                                  "items": [{"repo": "o/r", "number": 7, "updated_at": "2026-11-07T00:00:00Z"}],
+                                  "drafts_waiting_on_owner": [{"repo": "o/r", "number": 7, "url": None, "title": "a draft", "rule": "W1", "why": "x"}]}}
+        got = [i["id"] for i in ck.today_items(data)]
+        self.assertEqual(got, ["DEC-003", "DEC-005", "actions/a.md:3", "actions/a.md:4", "DEC-001", "DEC-002", "o/r#7", "DEC-004"])
+        html = ck.today_panel(data)
+        self.assertIn("TODAY · 8</p>", html)                                  # the count is every item; the cut is said below
+        self.assertEqual(html.count('class="direction today-item"'), min(8, ck.TODAY_SHOWN))
+        self.assertIn("5 choices · 2 actions · 1 draft", html)
+        self.assertIn("Order, a fixed rule", html)
+        self.assertLess(html.index("about DEC-003"), html.index("<code>DEC-003</code>"))   # human summary first, id second
+        self.assertIn("2 open records wait on it", html)
+        self.assertIn(f"Showing the top {ck.TODAY_SHOWN} of 8", html)
+        # past the cut: the list says how many are hidden and where they are
+        data["choices"] += [ch(f"DEC-1{n:02d}", 1) for n in range(3)]
+        html = ck.today_panel(data)
+        self.assertIn("TODAY · 11</p>", html)
+        self.assertEqual(html.count('class="direction today-item"'), ck.TODAY_SHOWN)
+        self.assertIn(f"Showing the top {ck.TODAY_SHOWN} of 11; the other {11 - ck.TODAY_SHOWN} rank below the cut", html)
+        # metadata mode: no words, and an unread PR file makes the count a lower bound
+        data["query"]["content"] = "metadata"
+        data["pull_requests"] = {"present": False}
+        html = ck.today_panel(data)
+        self.assertNotIn("about DEC-", html)
+        self.assertIn("TODAY · 10+</p>", html)
+        self.assertIn("pull requests were not read", html)
+
+    def test_today_on_overview(self):
+        """cockpit: Overview carries the Today list with its rule, and its count matches the open choices and actions"""
+        (self.root / "actions").mkdir()
+        (self.root / "actions" / "owner.md").write_text("- [ ] Do the thing. Since 2026-11-01.\n", encoding="utf-8")
+        data, page, _ = self.build()
+        ov = page[page.index('id="overview"'):page.index('id="intake"')]
+        n = len(data["choices"]) + 1
+        self.assertIn(f"TODAY · {n}+</p>", ov)                                # no PR records: drafts may be missing, said as +
+        self.assertIn("Order, a fixed rule", ov)
+        self.assertIn("Do the thing.", ov)
+        self.assertIn("1 action ·", ov)
+
+    def test_fresh_read_fixes(self):
+        """cockpit: the DEC-141 read of @15 (HO-RK-20261204-J6V4): the phone switcher wraps, the sidebar has no
+        out-of-order numbers and one SYSTEM, Today's choice rows say they are choices, the codes read in plain words
+        with the code kept in a title, and the phone provenance line leads with the newest-record date"""
+        data, page, _ = self.build()
+        css = page[page.index("<style>"):page.index("</style>")]
+        sw = css[css.index(".switcher:not([hidden]){"):]
+        sw = sw[:sw.index("}")]
+        self.assertIn("flex-wrap:wrap", sw)
+        self.assertNotIn("overflow-x", sw)
+        side = page[page.index('<aside class="sidebar">'):page.index("</aside>")]
+        self.assertNotIn("nav-kbd", side)
+        self.assertEqual(side.count(">SYSTEM<"), 0)
+        self.assertIn(">THIS PAGE<", side)
+        self.assertIn(">System</p>", side)                                    # the nav group keeps its name
+        ov = page[page.index('id="overview"'):page.index('id="intake"')]
+        self.assertIn("<span>open choices</span>", ov)
+        self.assertIn('title="choice matrix / open · ', ov)
+        self.assertNotIn("<span>choice matrix / open</span>", ov)
+        if data["choices"]:
+            self.assertIn('<span class="tag">choice · ', ov)
+        self.assertNotIn("DEC-173 rules", page)
+        self.assertNotIn(" · lane all · ", page)
+        self.assertNotIn(" · content full", page)
+        self.assertIn(" · all lanes · full text", page)
+        short = page[page.index('class="prov-short">'):]
+        self.assertTrue(short.startswith('class="prov-short">newest '), short[:60])
+
+    def test_layered_caveats(self):
+        """cockpit: every caveat sits in one About disclosure in the footer, which a top-bar link reaches from any
+        surface; the phone header is one provenance line; Choices keeps one short inline warning"""
+        data, page, _ = self.build()
+        about = page[page.index('<details class="about" id="about">'):page.index("</details></footer>")]
+        for x in data["limits"]:
+            self.assertIn(ck.e(x), about)
+        self.assertEqual(page.count("WHAT THIS PAGE CAN'T TELL YOU"), 1)
+        self.assertIn("WHERE THIS PAGE CAME FROM", about)
+        self.assertIn("Privacy:", about)
+        top = page[page.index('<header class="topbar">'):page.index("</header>", page.index('<header class="topbar">'))]
+        self.assertIn('class="prov-short"', top)
+        self.assertIn('data-about="1"', top)
+        ch = page[page.index('id="choices"'):page.index('id="topology"')]
+        self.assertIn("<b>Nothing here writes.</b>", ch)
+        self.assertIn('<details class="notice-more">', ch)                   # the mechanics stay, one click down
+        self.assertIn("&lt;&lt;REQUIRED: …&gt;&gt;", ch)
+
+    def test_gauges_have_scales(self):
+        """cockpit: a dial only where the reading has a real maximum; counts are numbers; a source with no data is one line"""
+        data, page, _ = self.build()
+        dials = page[page.index('<div class="dials">'):page.index('</div>', page.index('<div class="dials">'))]
+        self.assertEqual(dials.count('<figure class="gauge count"'), 2)              # open choices, drift flags
+        self.assertIn('<figure class="gauge nodata"><figcaption><span>resource budget / 7 d</span>', dials)
+        self.assertIn("no data:</b> no budget records yet", dials)
+        self.assertNotIn("NO RECORDS", dials)
+        n = data["counts"]["open_handoffs"]
+        self.assertTrue(n)
+        self.assertIn(f'{data["counts"]["authorized_in_progress"]} of {n}</b>', dials)  # the one dial, against its scale
+        self.assertEqual(dials.count("g-needle"), 1)
+
+    def test_plain_labels(self):
+        """cockpit: rule codes, drift flags and family read as plain words, with the code kept in a title attribute (PC6Y item 5)"""
+        data, page, _ = self.build()
+        dials = page[page.index('<div class="dials">'):page.index('</div>', page.index('<div class="dials">'))]
+        self.assertIn("<span>going stale or challenged</span>", dials)
+        self.assertIn('title="drift flags · ', dials)
+        self.assertNotIn("<span>drift flags</span>", dials)
+        for code, words in ck.RULE_PLAIN.items():
+            html_ = ck.rule_words(code)
+            self.assertIn(f">{ck.e(words)}</span>", html_)
+            self.assertIn(f'title="rule {code}, {ck.RULE_NAME[code]}: ', html_)
+        self.assertIn(">rule X9</span>", ck.rule_words("X9"))                   # an unknown code is shown as it is
+        self.assertEqual(ck.pr_mover({"state": "open", "draft": True})["why"], "draft: parked: no rule matched (rule P0, parked)")
+        card = ck.pr_card({"draft": False, "state": "open", "repo": "o/r", "number": 1, "url": None, "title": "t",
+                           "written_by": "owner", "missing": [], "sections": {}, "truncated": [], "present": [],
+                           "reviews": [], "reviewers_counted": 0, "other_family": None, "author_family": None,
+                           "ci": {"state": "none", "failing": []}, "updated_at": None, "read_at": None, "changed_at": None}, True)
+        self.assertIn(">Reviewed by another model family</dt>", card)
+        self.assertIn('<dt title="other family: ', card)
+        self.assertNotIn(">Other family<", card)
+
     def test_recorded_delegation(self):
         """cockpit: only an adopted decision with delegates_to draws a recorded delegation edge"""
         root = build_root(self.tmp / "r", recorded=True)
@@ -518,7 +648,7 @@ class CockpitTests(unittest.TestCase):
             text = text.replace("contract: relay-kit/handoff@2\n", f"contract: relay-kit/handoff@4\nwaiting_on: {on}\n")
             (self.root / "handoffs" / f"{hid}.md").write_text(text, encoding="utf-8")
         data, _, _ = self.build()
-        self.assertEqual(data["schema"], "relay-kit/cockpit@14")
+        self.assertEqual(data["schema"], "relay-kit/cockpit@15")
         got = {c["id"]: c for c in data["choices"] if c["kind"] == "handoff"}
         self.assertIn("input-required: waits on the owner", got["HO-RV-20261123-WA01"]["why"])
         self.assertNotIn("HO-RV-20261123-WA02", got)
@@ -787,10 +917,10 @@ class CockpitTests(unittest.TestCase):
         self.assertEqual(json.loads(js)["destinations"], data["destinations"])
         nav = re.search(r'<nav class="nav-links"[^>]*>(.*?)</nav>', page, re.S).group(1)
         gotos = re.findall(r'data-goto="([^"]+)"', nav)
-        self.assertEqual(gotos[-1], "research")
+        self.assertEqual(gotos[gotos.index("status") + 1], "research")   # an added surface joins Readouts (PC6Y item 1)
         self.assertEqual(len(gotos), len(ck.SURFACES) + 1)
         self.assertIn('data-name="Research"', nav)
-        self.assertIn(f'<span class="nav-kbd">{len(ck.SURFACES) + 1:02d}</span>', nav)
+        self.assertNotIn('nav-kbd', nav)                                 # J6V4 2: no surface numbers in the grouped sidebar
         sec = re.search(r'<section class="section surface" id="research">(.*?)</section>', page, re.S).group(1)
         # grouped by kind in the fixed order discuss, read, source; empty groups left out
         self.assertLess(sec.index("DISCUSS · 2"), sec.index("READ · 1"))
@@ -865,6 +995,25 @@ class CockpitTests(unittest.TestCase):
         self.assertEqual({i for i in ids if ck.DEST_KEY.fullmatch(i) and i not in ck.PAGE_IDS
                           and not i.startswith(ck.PAGE_ID_PREFIXES) and "arrow-" not in i}, set())
 
+    def test_nav_groups_tabs_and_history(self):
+        """cockpit: the sidebar shows five groups (Today, Decide, Work, Readouts, System); phones get five bottom tabs and a per-group switcher; moves push history (PC6Y item 1)"""
+        data, page, js = self.build()
+        nav = re.search(r'<nav class="nav-links"[^>]*>(.*?)</nav>', page, re.S).group(1)
+        self.assertEqual(re.findall(r'<p class="nav-group">([^<]+)</p>', nav), ["Today", "Decide", "Work", "Readouts", "System"])
+        self.assertEqual(re.findall(r'data-goto="overview" data-name="Overview" data-group="([a-z]+)"', nav), ["today"])
+        tabs = re.search(r'<nav class="tabbar"[^>]*>(.*?)</nav>', page, re.S).group(1)
+        self.assertEqual(re.findall(r'data-tab="([a-z]+)">([^<]+)</a>', tabs),
+                         [("today", "Today"), ("decide", "Decide"), ("work", "Work"), ("readouts", "Readouts"), ("system", "System")])
+        self.assertEqual(re.findall(r'data-goto="([^"]+)" data-tab=', tabs), ["overview", "choices", "lanes", "status", "budget"])
+        sw = dict(re.findall(r'<nav class="switcher" data-for="([a-z]+)"[^>]*>(.*?)</nav>', page, re.S))
+        self.assertNotIn("readouts", sw)   # one surface: nothing to switch between
+        self.assertEqual(re.findall(r'data-goto="([^"]+)"', sw["work"]), ["lanes", "run", "review", "prs"])
+        self.assertIn("history.pushState", page)
+        self.assertNotIn("history.replaceState", page)
+        self.assertIn("popstate", page)
+        self.assertIn("the oldest written", ck.actions_line({"actions": {"present": True, "open": 1, "done": 0,
+            "files": [{"items": [{"done": False, "age_days": 10}]}]}}))
+
     def test_destinations_absent(self):
         """cockpit: without --destinations the page and cockpit.json carry no destinations surface or data"""
         data, page, js = self.build()
@@ -872,7 +1021,9 @@ class CockpitTests(unittest.TestCase):
         self.assertNotIn("DESTINATIONS", page)
         self.assertNotIn(".card.dest", page)
         nav = re.search(r'<nav class="nav-links"[^>]*>(.*?)</nav>', page, re.S).group(1)
-        self.assertEqual(re.findall(r'data-goto="([^"]+)"', nav), [k for k, _, _ in ck.SURFACES])
+        gotos = re.findall(r'data-goto="([^"]+)"', nav)
+        self.assertEqual(gotos, [k for _, _, ks in ck.NAV_GROUPS for k in ks])   # grouped order (PC6Y item 1)
+        self.assertEqual(sorted(gotos), sorted(k for k, _, _ in ck.SURFACES))     # every surface, once
 
     # ---- readouts (HO-CKPT-20261115-QR98, cockpit@11); synthetic files only ----
     RO = {"surface": {"key": "readouts", "title": "Readouts"},
@@ -919,7 +1070,8 @@ class CockpitTests(unittest.TestCase):
         self.assertEqual([i["title"] for i in ro["collections"][1]["items"]], ["Deep note"])
         self.assertEqual(ro["collections"][1]["items"][0]["date_from"], "not known")   # not a git repository: no commit time
         nav = re.search(r'<nav class="nav-links"[^>]*>(.*?)</nav>', page, re.S).group(1)
-        self.assertEqual(re.findall(r'data-goto="([^"]+)"', nav)[-1], "readouts")
+        g = re.findall(r'data-goto="([^"]+)"', nav)
+        self.assertEqual(g[g.index("status") + 1], "readouts")   # in the Readouts group (PC6Y item 1)
         sec = re.search(r'<section class="section surface" id="readouts">(.*?)</section>', page, re.S).group(1)
         self.assertNotIn(HOSTILE, page)
         self.assertIn("<b>bold</b> and <code>code</code>", sec)                    # the Status markdown subset
@@ -962,7 +1114,8 @@ class CockpitTests(unittest.TestCase):
         _, b, _ = self.build("ro-b", root=root, readouts=self.dest_file(self.RO, "ro4.json"), destinations=self.dest_file(self.DEST, "d2.json"))
         self.assertEqual(a, b)
         gotos = re.findall(r'data-goto="([^"]+)"', re.search(r'<nav class="nav-links"[^>]*>(.*?)</nav>', a, re.S).group(1))
-        self.assertEqual(gotos[-2:], ["research", "readouts"])
+        i = gotos.index("status")
+        self.assertEqual(gotos[i + 1:i + 3], ["research", "readouts"])
 
     def test_readouts_reader_refuses_swapped_symlink(self):
         """cockpit: a readout whose folder is swapped for a symlink after matching is read through the pinned records root and listed as not read"""
@@ -1148,7 +1301,7 @@ class SheetTests(unittest.TestCase):
         data, page, js = self.build(sheet=self.sheet(self.SHEET))
         sh = data["sheet"]
         self.assertEqual(json.loads(js)["sheet"], sh)
-        self.assertEqual(data["schema"], "relay-kit/cockpit@14")
+        self.assertEqual(data["schema"], "relay-kit/cockpit@15")
         self.assertEqual([i["id"] for i in sh["items"]], ["C1", "R8"])
         c1 = sh["items"][0]
         self.assertEqual(c1["hash"], ck.sheet_item_hash("2026-11-23", c1))
