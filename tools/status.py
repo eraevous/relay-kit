@@ -51,23 +51,24 @@ HOLDER = {"prepared": "from", "submitted": "to", "acknowledged": "to", "working"
 _LEDGER = None
 
 
-def load_lifecycle():
-    spec = importlib.util.spec_from_file_location("relaykit_lifecycle", HERE / "lifecycle.py")
+def _load(name, path):
+    """A sibling script as a module, by path: these tools run both as scripts and from the package."""
+    spec = importlib.util.spec_from_file_location(name, path)
     m = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(m)
     return m
+
+
+def load_lifecycle():
+    return _load("relaykit_lifecycle", HERE / "lifecycle.py")
 
 
 def load_ledger():
     """handoff.py, the skill's standalone script, loaded once as a module (its main() is guarded)."""
     global _LEDGER
-    if _LEDGER is not None:
-        return _LEDGER
-    spec = importlib.util.spec_from_file_location("handoff", LEDGER)
-    m = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(m)
-    _LEDGER = m
-    return m
+    if _LEDGER is None:
+        _LEDGER = _load("handoff", LEDGER)
+    return _LEDGER
 
 
 def git(root, *args):
@@ -200,10 +201,7 @@ def is_named(note, ref_text):
 
 
 def load_prs():
-    spec = importlib.util.spec_from_file_location("relaykit_prs", HERE / "prs.py")
-    m = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(m)
-    return m
+    return _load("relaykit_prs", HERE / "prs.py")
 
 
 def recorded_prs(root, gaps):
