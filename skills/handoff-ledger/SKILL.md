@@ -69,7 +69,9 @@ line, with one exception: a ChatGPT-side sender (`chatgpt:...`) drafting from th
 conversation, where no conversation id is available, may write its opening `prepared` and
 `submitted` lines without one, when the `prepared` note says so ("drafted from owner's
 conversation"). `check` accepts those lines; every later line, and anything `set` writes, still
-needs a session. The long form stays in the file, and `status.py` shows the shortest unique prefix.
+needs a session. This exception is a recorded deviation on `relay-kit/handoff@5` (relay-kit #91,
+listed in `governance/contracts.json`): it applies to @2–@5 files in place, without a new
+version, so a copy of this tool from before it still fails those lines. The long form stays in the file, and `status.py` shows the shortest unique prefix.
 @1 files take only @1 syntax (`--by <name>`, no session, no `--for`), so tools that read
 only @1 can still read them.
 
