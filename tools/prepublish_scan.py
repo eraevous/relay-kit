@@ -63,7 +63,11 @@ def main():
     names = []
     nf = root / a.names_file
     if nf.exists():
-        names = [l.strip() for l in nf.read_text(encoding="utf-8").splitlines() if l.strip() and not l.startswith("#")]
+        # Decoded like a scanned file, and without a leading byte-order mark: Notepad and Windows
+        # PowerShell write one, and a BOM glued to the first name made that name never match while
+        # the run still exited 0 as if every name had been checked. A UTF-16 file crashed instead.
+        text = read_text(nf.read_bytes()).lstrip("\ufeff")
+        names = [l.strip() for l in text.splitlines() if l.strip() and not l.strip().startswith("#")]
     pats = dict(PATTERNS)
     if names:
         pats["private name"] = re.compile(r"\b(?:" + "|".join(map(re.escape, names)) + r")\b", re.I)

@@ -20,7 +20,9 @@ class ScanTests(unittest.TestCase):
             for name, data in (raw or {}).items():
                 (root / name).write_bytes(data)
             subprocess.run(['git', '-C', tmp, 'add', '.'], check=True)
-            if names:
+            if isinstance(names, bytes):
+                (root / '.private-names').write_bytes(names)
+            elif names:
                 (root / '.private-names').write_text(names, encoding='utf-8')
             return subprocess.run([sys.executable, '-I', str(SCAN), '--root', tmp],
                                   capture_output=True, text=True, timeout=10)
@@ -92,6 +94,18 @@ class ScanTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 1)
                 self.assertIn('1 finding(s)', result.stdout)
                 self.assertNotIn(token.decode(), result.stdout + result.stderr)
+
+    def test_names_file_encodings(self):
+        """prepublish: a BOM or UTF-16 names file still checks its first name"""
+        name = 'SyntheticPrivateName'
+        for label, data in {'utf-8 BOM': b'\xef\xbb\xbf' + name.encode() + b'\r\n',
+                            'utf-16': (name + '\r\n').encode('utf-16'),
+                            'indented comment': ('  # a note\n' + name + '\n').encode()}.items():
+            with self.subTest(encoding=label):
+                result = self.scan({'fixture.txt': 'hello ' + name + '\n'}, names=data)
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn('1 finding(s)', result.stdout)
+                self.assertNotIn(name, result.stdout + result.stderr)
 
 
 if __name__ == '__main__':
