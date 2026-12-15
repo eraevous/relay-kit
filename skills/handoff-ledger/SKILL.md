@@ -65,7 +65,11 @@ colliding; say them by their alias, "RK K7QF". @1's `HO-YYYYMMDD-NNN` ids stay v
 writes a log line names themselves with a session: `claude:aec#01N4` (Claude Code: the
 session id; ChatGPT: the conversation id; Codex: the thread or task id). Two sessions in
 one lane are then told apart. The owner needs no session. @2 files require it on every
-line; the long form stays in the file, and `status.py` shows the shortest unique prefix.
+line, with one exception: a ChatGPT-side sender (`chatgpt:...`) drafting from the owner's own
+conversation, where no conversation id is available, may write its opening `prepared` and
+`submitted` lines without one, when the `prepared` note says so ("drafted from owner's
+conversation"). `check` accepts those lines; every later line, and anything `set` writes, still
+needs a session. The long form stays in the file, and `status.py` shows the shortest unique prefix.
 @1 files take only @1 syntax (`--by <name>`, no session, no `--for`), so tools that read
 only @1 can still read them.
 

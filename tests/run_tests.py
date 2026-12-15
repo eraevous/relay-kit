@@ -1254,6 +1254,45 @@ def coordination_tests():
     case("identity: new refuses a lane as the drafter and takes the session from RELAYKIT_ACTOR",
          rc != 0 and rc2 == 0 and f"| prepared | claude:aec#01N4 |" in (d / f"{hid}.md").read_text(encoding="utf-8"), err)
 
+    # relay-kit-private #323: a ChatGPT-side sender drafting from the owner's own conversation has no
+    # session id. Its opening lines (prepared, submitted) pass without one; nothing else does.
+    def chat_file(d, hid, frm, log, to="claude:anamnesis"):
+        head = (f"---\nid: {hid}\ntitle: T\nfrom: {frm}\nto: {to}\ncreated: 2026-12-06T19:08Z\n"
+                f"status: {log[-1][1]}\ncontract: relay-kit/handoff@5\nsource: none\nlast_processed: none\n"
+                "reply_to:\ntouches: relay-kit-private\nwaiting_on:\n---\n\n"
+                + "".join(f"## {sec}\n- x\n\n" for sec in ("Task", "Authorized", "Proposals", "Context", "Expected output", "Limits"))
+                + "## Log\n")
+        body = "".join(f"- {at} | {st} | {by} | {note}\n" for at, st, by, note in log)
+        (d / f"{hid}.md").write_text(head + body, encoding="utf-8")
+    opening = [("2026-12-06T19:08Z", "prepared", "chatgpt:kate", "drafted from owner's direct conversation"),
+               ("2026-12-06T19:08Z", "submitted", "chatgpt:kate", "records-only PR for ledger validation; pickup not yet confirmed")]
+    d = TMP / "c-chat-opening"; (d / "outputs").mkdir(parents=True)
+    (d / ".ledger.json").write_text('{"owner": "sam"}', encoding="utf-8")
+    chat_file(d, "HO-ANA-20261206-E4K8", "chatgpt:kate", opening)                       # both files of #323
+    chat_file(d, "HO-BIZ-20261206-J7V2", "chatgpt:kate", opening, to="claude:biz")
+    both = run(LEDGER, "--dir", d, "check")
+    ack = run(LEDGER, "--dir", d, "set", "HO-ANA-20261206-E4K8", "acknowledged", "--by", "claude:anamnesis#w1", "--note", "picked up")
+    bare_set = run(LEDGER, "--dir", d, "set", "HO-BIZ-20261206-J7V2", "superseded", "--by", "chatgpt:kate", "--note", "x")
+    case("#323: a ChatGPT sender's opening lines from the owner's conversation need no session; set works on the file",
+         both[0] == 0 and ack[0] == 0 and bare_set[0] != 0 and "session" in bare_set[2], both[1] + both[2] + ack[2])
+    bad = {
+        "a later line": opening + [("2026-12-06T19:09Z", "superseded", "chatgpt:kate", "x")],
+        "no owner's conversation": [(opening[0][0], "prepared", "chatgpt:kate", "drafted"), opening[1]],
+        "a Claude sender": [(a, st, "claude:aec", n) for a, st, _, n in opening],
+        "not the sender": opening,
+    }
+    fails = []
+    for i, (why, log) in enumerate(bad.items()):
+        dd = TMP / f"c-chat-bad{i}"; (dd / "outputs").mkdir(parents=True)
+        (dd / ".ledger.json").write_text('{"owner": "sam"}', encoding="utf-8")
+        frm = "chatgpt:ada" if why == "not the sender" else log[0][2]
+        chat_file(dd, "HO-ANA-20261206-E4K8", frm, log)
+        rc, out, err = run(LEDGER, "--dir", dd, "check")
+        if rc == 0 or not ("needs a session" in out + err or "drafted by" in out + err):
+            fails.append(why)
+    case("#323: the exemption stops at the opening lines, the owner's conversation, the ChatGPT side and the sender",
+         not fails, ", ".join(fails))
+
     # item 6: recording a step for someone else (the skill/checker conflict in CH-012)
     d = TMP / "c-for"; (d / "outputs").mkdir(parents=True)
     (d / ".ledger.json").write_text('{"owner": "sam"}', encoding="utf-8")
