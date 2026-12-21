@@ -408,9 +408,10 @@ field quoting the owner's grant.
 ## What the script enforces, and what it doesn't
 
 Enforced: ids of either form that stay inside the folder; `new` never replaces a
-file and never reuses an id seen in git; an actor with a session on @2 files, and a note
-on any step recorded `--for` someone else; `--expect`; refusing a write when the shared
-copy changed since the last pull; with `check --base REF`, compared with where the branch
+file and never reuses an id seen in git; an actor with a session on @2 files (except a
+ChatGPT sender's opening lines drafted from the owner's conversation, the #91 deviation
+under **Actors**), and a note on any step recorded `--for` someone else; `--expect`;
+refusing a write when the shared copy changed since the last pull; with `check --base REF`, compared with where the branch
 left REF: no handoff removed, no id, from, to, created or earlier log line changed, and
 no Task or Authorized section rewritten after delivery; the
 whole file is validated before every update, by the same rules `check` uses, and
