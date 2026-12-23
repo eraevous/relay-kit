@@ -105,6 +105,26 @@
               "continue"
             ]
           }
+        },
+        "if": {
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "enum": [
+                "seed",
+                "assignment"
+              ]
+            }
+          }
+        },
+        "then": {
+          "properties": {
+            "on_missing": {
+              "const": "refuse"
+            }
+          }
         }
       },
       "allOf": [
@@ -112,15 +132,11 @@
           "contains": {
             "type": "object",
             "required": [
-              "kind",
-              "on_missing"
+              "kind"
             ],
             "properties": {
               "kind": {
                 "const": "seed"
-              },
-              "on_missing": {
-                "const": "refuse"
               }
             }
           },
@@ -131,15 +147,11 @@
           "contains": {
             "type": "object",
             "required": [
-              "kind",
-              "on_missing"
+              "kind"
             ],
             "properties": {
               "kind": {
                 "const": "assignment"
-              },
-              "on_missing": {
-                "const": "refuse"
               }
             }
           },
