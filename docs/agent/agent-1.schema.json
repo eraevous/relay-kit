@@ -52,9 +52,10 @@
     "purpose_refs": {
       "type": "array",
       "items": {
-        "type": "string"
+        "type": "string",
+        "pattern": "^[^@\\s]+@[^@\\s]+$"
       },
-      "description": "The repository's purpose or requirement record ids (Telosmith) this agent serves"
+      "description": "The repository's purpose or requirement records (Telosmith id@version) this agent serves. May be empty: a checker reports an empty list as untraced rather than the schema refusing it"
     },
     "seed": {
       "type": "object",
@@ -273,7 +274,8 @@
           },
           "requirement": {
             "type": "string",
-            "description": "The requirement record id this test checks"
+            "pattern": "^[^@\\s]+@[^@\\s]+$",
+            "description": "The requirement record (Telosmith id@version) this test checks. Telosmith has no criterion-to-requirement relation yet, so nothing checks the link; a test without one is reported untraced"
           }
         }
       }
@@ -323,7 +325,7 @@
             },
             "route": {
               "type": "string",
-              "description": "handoff:<lane code>, record:<repo> (a challenge or proposed requirement with its evidence) or a records-relative path"
+              "description": "handoff:<lane code>, record:<repo> (a Telosmith claim with its evidence, observed_on the run's pin) or a records-relative path"
             }
           }
         },
@@ -343,6 +345,7 @@
     },
     "basis": {
       "type": "array",
+      "minItems": 1,
       "items": {
         "type": "string",
         "pattern": "^DEC-([0-9]{3}|[0-9]{8}-[0-9A-HJKMNP-TV-Z]{4})$"

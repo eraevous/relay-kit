@@ -80,7 +80,11 @@ Both draw on the same repository, but they differ in purpose, authority and succ
 
 The two are linked both ways: an operational agent names its development agent in
 `reports.deficiencies.to`, and a development agent lists the operational agents it serves in
-`reports.serves`.
+`reports.serves`. The two should also share a `purpose_ref`, since they come from one purpose. The
+schema checks each file alone, so it can't see either link; a checker that reads every definition in
+the repository tests both (each `to` has a definition whose `serves` lists it back, and they share a
+purpose ref). Neither example's development agent is defined yet, so today both links dangle and that
+checker would report them.
 
 **Reporting an observed deficiency.** When an operational agent can't do part of its work with the tools
 it has, it records a deficiency instead of working around it silently:
@@ -94,9 +98,12 @@ it has, it records a deficiency instead of working around it silently:
 ```
 
 - The route is the one in `reports.deficiencies.route`: today a handoff (relay-kit/handoff@5) to the
-  development lane (`handoff:<lane code>`), citing the run; `record:<repo>` files it as a record the
-  development side can trace to (a Telosmith challenge or a proposed requirement carrying its evidence);
-  a file path serves agents that have no lane.
+  development lane (`handoff:<lane code>`), citing the run; `record:<repo>` files it in Telosmith terms: a
+  `claim` (what failed) with its `evidence` (the run record locator, the count), related `observed_on`
+  the run's pin. A `requirement` (`epistemic: provisional`) follows only if the development side
+  proposes one, and the agent's `suggested` never becomes its text. Telosmith has no challenge record;
+  challenge ledgers are relay-kit's coordination records, so a challenge goes by handoff, not `record:`.
+  A file path serves agents that have no lane.
 - Evidence is cited by locator, never quoted, so a report can't carry private material into a public
   repository.
 - A deficiency is evidence, not a request with authority: it gives the development agent a reason to
@@ -165,7 +172,13 @@ before the work runs, and don't let one stand in for another. In the definition:
 
 - each test has an `id`, a one-line `statement` and a `judge`: `check` (a mechanical check), `review`
   (a reviewer other than the agent) or `owner`; an optional `requirement` names the requirement record it
-  checks, so a test traces to the repository's purpose and the decision behind the agent;
+  checks, so a test traces to the repository's purpose and the decision behind the agent. Refs, here and in
+  `purpose_refs`, take Telosmith's pinned `id@version` form. Telosmith has no criterion-to-requirement
+  relation yet (a success test is a `criterion`, a run's result an `evaluation`), so until it adds one
+  the link is a string nothing checks. A checker reports an empty `purpose_refs` or a test without a
+  `requirement` as **untraced**; the schema doesn't refuse it, or every repository without records
+  would be blocked. `basis`, by contrast, must name at least one decision, so a definition with no decision behind it
+  doesn't validate;
 - an assignment may add tests, but only before the run starts; a test added after is recorded as added
   late;
 - the run reports every test as `pass`, `fail` or `not_assessed`, each with its evidence. There is no
