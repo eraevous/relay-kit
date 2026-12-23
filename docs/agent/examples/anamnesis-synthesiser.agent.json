@@ -1,37 +1,73 @@
 {
   "contract": "relay-kit/agent@1",
   "id": "anamnesis/synthesiser",
+  "version": "0.1.0",
   "kind": "ops",
   "purpose": "Retrieve the passages relevant to an assignment's topic and admit a synthesis as a derived library item that cites every source it rests on, so a consumer can use it as a map and quote the sources instead. EXAMPLE for the agent@1 draft; not authorized to run. The synthesis operation does not exist yet (Prospero gap G6).",
   "purpose_refs": [],
-  "seed": {"path": "agents/synthesiser.seed.md"},
+  "seed": {
+    "path": "agents/synthesiser.seed.md"
+  },
   "context": [
-    {"kind": "seed", "what": "agents/synthesiser.seed.md at the run's pin", "on_missing": "refuse"},
-    {"kind": "assignment", "what": "the topic, the libraries to read and any added success tests", "on_missing": "refuse"},
-    {"kind": "socket", "what": "search and pinned reads over the named libraries", "socket": "anamnesis:library", "on_missing": "refuse"},
-    {"kind": "records", "what": "earlier syntheses on the same topic and the decisions that limit which corpora may be read", "on_missing": "refuse"}
+    {
+      "kind": "seed",
+      "what": "agents/synthesiser.seed.md at the run's pin",
+      "on_missing": "refuse"
+    },
+    {
+      "kind": "assignment",
+      "what": "the topic, the libraries to read and any added success tests",
+      "on_missing": "refuse"
+    },
+    {
+      "kind": "socket",
+      "what": "search and pinned reads over the named libraries",
+      "socket": "anamnesis:library",
+      "on_missing": "refuse"
+    },
+    {
+      "kind": "records",
+      "what": "earlier syntheses on the same topic and the decisions that limit which corpora may be read",
+      "on_missing": "refuse"
+    }
   ],
   "consumes": [
     {
       "socket": "anamnesis:library",
-      "contract": null,
+      "provider": null,
       "prototype": "eraevous/anamnesis#47 answer shape",
-      "calls": ["library_search", "library_get", "library_describe"],
+      "calls": [
+        "library_search",
+        "library_get",
+        "library_describe"
+      ],
       "reader": "local",
       "pin_policy": "pinned",
       "on_excess": "cut"
     }
   ],
-  "authority": {
+  "requested_authority": {
     "read": [
-      {"what": "the libraries the assignment names, within the corpora DEC-20261223-E15B allows and its standing exclusions", "enforced_by": "runtime"}
+      {
+        "what": "the libraries the assignment names, within the corpora DEC-20261223-E15B allows and its standing exclusions",
+        "enforced_by": "runtime"
+      }
     ],
     "write": [
-      {"what": "one derived item per run, admitted to the named library, citing its sources", "enforced_by": "runtime"},
-      {"what": "deficiency handoffs to the Anamnesis development lane", "enforced_by": "agent"}
+      {
+        "what": "one derived item per run, admitted to the named library, citing its sources",
+        "enforced_by": "runtime"
+      },
+      {
+        "what": "deficiency handoffs to the Anamnesis development lane",
+        "enforced_by": "agent"
+      }
     ],
     "decide": [
-      {"what": "which passages are relevant and how the synthesis groups them", "enforced_by": "agent"}
+      {
+        "what": "which passages are relevant and how the synthesis groups them",
+        "enforced_by": "agent"
+      }
     ],
     "waits_for_owner": [
       "quoting any passage in a public place",
@@ -44,21 +80,78 @@
     ]
   },
   "success_tests": [
-    {"id": "T1", "statement": "Every statement in the synthesis cites at least one pinned passage", "judge": "check"},
-    {"id": "T2", "statement": "The derived item records every source it rests on (derived_from_complete is true)", "judge": "check"},
-    {"id": "T3", "statement": "Every source read is inside the corpora the authorizing decision allows", "judge": "check"},
-    {"id": "T4", "statement": "Search results cut by the Socket are listed with a count in the run record", "judge": "check"},
-    {"id": "T5", "statement": "A reader other than the agent finds no statement its cited passages don't support", "judge": "review"}
+    {
+      "id": "T1",
+      "statement": "Every statement in the synthesis cites at least one pinned passage",
+      "judge": "check"
+    },
+    {
+      "id": "T2",
+      "statement": "The derived item records every source it rests on (derived_from_complete is true)",
+      "judge": "check"
+    },
+    {
+      "id": "T3",
+      "statement": "Every source read is inside the corpora the authorizing decision allows",
+      "judge": "check"
+    },
+    {
+      "id": "T4",
+      "statement": "Search results cut by the Socket are listed with a count in the run record",
+      "judge": "check"
+    },
+    {
+      "id": "T5",
+      "statement": "A reader other than the agent finds no statement its cited passages don't support",
+      "judge": "review"
+    }
   ],
   "backend": {
-    "preferred": {"implementation": "claude-code", "model_family": "anthropic", "note": "running as the local reader"},
+    "preferred": {
+      "implementation": "claude-code",
+      "model_family": "anthropic",
+      "note": "running as the local reader"
+    },
     "acceptable": [
-      {"implementation": "claude-code", "model_family": "anthropic"}
+      {
+        "implementation": "claude-code",
+        "model_family": "anthropic"
+      }
     ]
   },
   "reports": {
     "results": "the named library (the derived item) and a run record where the runtime keeps them",
-    "deficiencies": {"to": "anamnesis/dev", "route": "handoff:ANA"}
+    "deficiencies": {
+      "to": "anamnesis/dev",
+      "route": "handoff:ANA"
+    }
   },
-  "authorized_by": []
+  "budget": {
+    "max_minutes": 45,
+    "note": "one derived item per run"
+  },
+  "data_class": [
+    "synthetic",
+    "owner-private"
+  ],
+  "triggers": [
+    {
+      "kind": "assignment",
+      "what": "a handoff to the Anamnesis lane naming a topic and libraries"
+    }
+  ],
+  "outputs": [
+    {
+      "what": "one derived item citing its sources",
+      "where": "the named library"
+    },
+    {
+      "what": "deficiency handoffs",
+      "where": "handoff:ANA"
+    }
+  ],
+  "basis": [
+    "DEC-20261223-8EY9",
+    "DEC-20261223-E15B"
+  ]
 }
