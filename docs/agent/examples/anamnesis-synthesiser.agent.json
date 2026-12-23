@@ -1,0 +1,158 @@
+{
+  "contract": "relay-kit/agent@1",
+  "id": "anamnesis/synthesiser",
+  "version": "0.1.0",
+  "kind": "ops",
+  "purpose": "Retrieve the passages relevant to an assignment's topic and admit a synthesis as a derived library item that cites every source it rests on, so a consumer can use it as a map and quote the sources instead. EXAMPLE for the agent@1 draft; not authorized to run. The write half has no Socket yet: eraevous/anamnesis#47 serves four read tools only, and admission is the owner's Library.admit call, refused for anyone not in library.json admitters. An admit Socket would be Anamnesis's own work, after Zach decides it (Prospero gap G6).",
+  "purpose_refs": [],
+  "seed": {
+    "path": "agents/synthesiser.seed.md"
+  },
+  "context": [
+    {
+      "kind": "seed",
+      "what": "agents/synthesiser.seed.md at the run's pin",
+      "on_missing": "refuse"
+    },
+    {
+      "kind": "assignment",
+      "what": "the topic, the libraries to read and any added success tests",
+      "on_missing": "refuse"
+    },
+    {
+      "kind": "socket",
+      "what": "search and pinned reads over the named libraries, as a reader named in each library's library.json readers; a hosted-model reader (hosted_model: true), so local-only items are withheld from it",
+      "socket": "anamnesis:library",
+      "on_missing": "refuse"
+    },
+    {
+      "kind": "records",
+      "what": "earlier syntheses on the same topic and the decisions that limit which corpora may be read",
+      "on_missing": "refuse"
+    }
+  ],
+  "consumes": [
+    {
+      "socket": "anamnesis:library",
+      "provider": null,
+      "prototype": "eraevous/anamnesis#47 at 1c57ea9, answer shape (reader names as in its build_demo library)",
+      "calls": [
+        "library_search",
+        "library_get",
+        "library_describe"
+      ],
+      "reader": "lane",
+      "pin_policy": "pinned",
+      "on_excess": "cut"
+    }
+  ],
+  "requested_authority": {
+    "read": [
+      {
+        "what": "the libraries the assignment names, within the corpora DEC-20261223-E15B allows and its standing exclusions",
+        "enforced_by": "runtime"
+      }
+    ],
+    "write": [
+      {
+        "what": "one derived item per run, admitted to the named library with derived_from naming its sources. This needs an admit Socket that doesn't exist: #47 serves no write tool. The library itself refuses an admitter it doesn't list, but nothing limits a run to one item, so until an admit Socket enforces that, it is the agent's discipline",
+        "enforced_by": "agent"
+      },
+      {
+        "what": "deficiency handoffs to the Anamnesis development lane",
+        "enforced_by": "agent"
+      }
+    ],
+    "decide": [
+      {
+        "what": "which passages are relevant and how the synthesis groups them",
+        "enforced_by": "agent"
+      }
+    ],
+    "waits_for_owner": [
+      "being listed as an admitter of the named library (library.json admitters; create sets it to the owner alone)",
+      "quoting any passage in a public place",
+      "reading any corpus the authorizing decision doesn't name"
+    ],
+    "never": [
+      "copy, commit or upload source material outside the library",
+      "write to the Anamnesis repository's code, tests or records",
+      "admit an original item (an admission with no derived_from is an original by definition), or change one; agent discipline: Library.admit doesn't refuse it, and only an admit Socket could"
+    ]
+  },
+  "success_tests": [
+    {
+      "id": "T1",
+      "statement": "Every statement in the synthesis cites at least one pinned passage",
+      "judge": "check"
+    },
+    {
+      "id": "T2",
+      "statement": "The admission's sources (admissions.jsonl) are exactly the items of the passages the run record lists as read and cited; not derived_from_complete, which says only whether the current reader may list every source",
+      "judge": "check"
+    },
+    {
+      "id": "T3",
+      "statement": "Every source read is inside the corpora the authorizing decision allows",
+      "judge": "check"
+    },
+    {
+      "id": "T4",
+      "statement": "The run record lists, per search, the results the Socket dropped (total minus the hits returned) and every passage returned with cut: true",
+      "judge": "check"
+    },
+    {
+      "id": "T5",
+      "statement": "A reader other than the agent finds no statement its cited passages don't support",
+      "judge": "review"
+    }
+  ],
+  "backend": {
+    "preferred": {
+      "implementation": "claude-code",
+      "model_family": "anthropic",
+      "note": "a hosted model, so it runs as a hosted-model reader and never sees local-only items"
+    },
+    "acceptable": [
+      {
+        "implementation": "claude-code",
+        "model_family": "anthropic"
+      }
+    ]
+  },
+  "reports": {
+    "results": "the named library (the derived item) and a run record where the runtime keeps them",
+    "deficiencies": {
+      "to": "anamnesis/dev",
+      "route": "handoff:ANA"
+    }
+  },
+  "budget": {
+    "max_minutes": 45,
+    "note": "one derived item per run, by the agent's discipline until an admit Socket enforces it"
+  },
+  "data_class": [
+    "synthetic",
+    "owner-private"
+  ],
+  "triggers": [
+    {
+      "kind": "assignment",
+      "what": "a handoff to the Anamnesis lane naming a topic and libraries"
+    }
+  ],
+  "outputs": [
+    {
+      "what": "one derived item citing its sources",
+      "where": "the named library"
+    },
+    {
+      "what": "deficiency handoffs",
+      "where": "handoff:ANA"
+    }
+  ],
+  "basis": [
+    "DEC-20261223-8EY9",
+    "DEC-20261223-E15B"
+  ]
+}

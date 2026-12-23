@@ -1,0 +1,168 @@
+{
+  "contract": "relay-kit/agent@1",
+  "id": "prospero/writer",
+  "version": "0.1.0",
+  "kind": "ops",
+  "purpose": "Develop a draft from the owner's notes into an editorial packet: an edition whose every added word is a labelled change and whose every quotation cites a pinned library passage with its speaker checked. EXAMPLE for the agent@1 draft; not authorized to run.",
+  "purpose_refs": [],
+  "seed": {
+    "path": "agents/writer.seed.md"
+  },
+  "context": [
+    {
+      "kind": "seed",
+      "what": "agents/writer.seed.md at the run's pin",
+      "on_missing": "refuse"
+    },
+    {
+      "kind": "assignment",
+      "what": "the handoff naming the note to develop and any added success tests",
+      "on_missing": "refuse"
+    },
+    {
+      "kind": "socket",
+      "what": "passages the draft may quote, chosen by search and read pinned",
+      "socket": "anamnesis:library",
+      "on_missing": "refuse"
+    },
+    {
+      "kind": "paths",
+      "what": "the original note and earlier packets for it, in the content folder",
+      "on_missing": "refuse"
+    },
+    {
+      "kind": "records",
+      "what": "decisions on earlier packets of the same original",
+      "on_missing": "continue"
+    }
+  ],
+  "consumes": [
+    {
+      "socket": "anamnesis:library",
+      "provider": null,
+      "prototype": "eraevous/anamnesis#47 answer shape, as Prospero #41 codes against it",
+      "calls": [
+        "library_get",
+        "library_search"
+      ],
+      "reader": "an open question for the owner (Prospero gap G5)",
+      "pin_policy": "pinned",
+      "on_excess": "refuse"
+    }
+  ],
+  "requested_authority": {
+    "read": [
+      {
+        "what": "the content folder the assignment names",
+        "enforced_by": "runtime"
+      },
+      {
+        "what": "library passages through anamnesis:library, as its reader",
+        "enforced_by": "runtime"
+      }
+    ],
+    "write": [
+      {
+        "what": "draft specs and packets under the content folder's packets/",
+        "enforced_by": "runtime"
+      },
+      {
+        "what": "deficiency handoffs to the Prospero development lane",
+        "enforced_by": "agent"
+      }
+    ],
+    "decide": [
+      {
+        "what": "which passages to quote and how to label each change",
+        "enforced_by": "agent"
+      }
+    ],
+    "waits_for_owner": [
+      "accepting, rejecting or revising any change in the packet",
+      "publishing anything, or moving it outside the owner's records"
+    ],
+    "never": [
+      "write to the Prospero repository's code, tests or records",
+      "quote library passages in a public place",
+      "credit words to the owner that the library does not record as his",
+      "write to a library"
+    ]
+  },
+  "success_tests": [
+    {
+      "id": "T1",
+      "statement": "Every quotation cites a pinned library@version/item#passage and appears in it word for word",
+      "judge": "check"
+    },
+    {
+      "id": "T2",
+      "statement": "check_attributions reports no problems; each warning is listed in the packet",
+      "judge": "check"
+    },
+    {
+      "id": "T3",
+      "statement": "Every difference between original and edition is a labelled change",
+      "judge": "check"
+    },
+    {
+      "id": "T4",
+      "statement": "A reader other than the agent finds no claim credited to the owner that his recorded words don't support",
+      "judge": "review"
+    },
+    {
+      "id": "T5",
+      "statement": "The owner accepts, revises or rejects the packet",
+      "judge": "owner"
+    }
+  ],
+  "backend": {
+    "preferred": {
+      "implementation": "claude-code",
+      "model_family": "anthropic"
+    },
+    "acceptable": [
+      {
+        "implementation": "claude-code",
+        "model_family": "anthropic"
+      },
+      {
+        "implementation": "openai-api",
+        "model_family": "openai",
+        "note": "if the owner allows another family to read the library"
+      }
+    ]
+  },
+  "reports": {
+    "results": "the content folder's packets/ and a run record where the runtime keeps them",
+    "deficiencies": {
+      "to": "prospero/dev",
+      "route": "handoff:PRO"
+    }
+  },
+  "budget": {
+    "max_minutes": 45,
+    "note": "one packet per run"
+  },
+  "data_class": [
+    "synthetic"
+  ],
+  "triggers": [
+    {
+      "kind": "assignment",
+      "what": "a handoff to the Prospero lane naming a note to develop"
+    }
+  ],
+  "outputs": [
+    {
+      "what": "draft spec and editorial packet",
+      "where": "the content folder's packets/"
+    },
+    {
+      "what": "deficiency handoffs",
+      "where": "handoff:PRO"
+    }
+  ],
+  "basis": [
+    "DEC-20261223-8EY9"
+  ]
+}

@@ -1,0 +1,559 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "relay-kit/agent@1",
+  "title": "relay-kit/agent@1 (draft): how a repository defines an agent",
+  "description": "Draft for review; see docs/agent.md. Not a registered contract. Fields not listed are refused.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "contract",
+    "id",
+    "version",
+    "kind",
+    "purpose",
+    "seed",
+    "context",
+    "consumes",
+    "requested_authority",
+    "success_tests",
+    "backend",
+    "budget",
+    "data_class",
+    "triggers",
+    "outputs",
+    "reports",
+    "basis"
+  ],
+  "properties": {
+    "contract": {
+      "const": "relay-kit/agent@1"
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9-]*/[a-z0-9][a-z0-9-]*$",
+      "description": "<repository>/<name>"
+    },
+    "kind": {
+      "enum": [
+        "dev",
+        "ops",
+        "research",
+        "other"
+      ]
+    },
+    "kind_note": {
+      "type": "string",
+      "description": "Required when kind is other"
+    },
+    "purpose": {
+      "type": "string",
+      "minLength": 1
+    },
+    "purpose_refs": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[^@\\s]+@[^@\\s]+$"
+      },
+      "description": "The repository's purpose or requirement records (Telosmith id@version) this agent serves. May be empty: a checker reports an empty list as untraced rather than the schema refusing it"
+    },
+    "seed": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "path"
+      ],
+      "properties": {
+        "path": {
+          "type": "string",
+          "description": "Repository-relative path, read at the run's pin"
+        }
+      }
+    },
+    "context": {
+      "type": "array",
+      "minItems": 2,
+      "description": "Ordered inputs each invocation rebuilds from. Exactly one seed and one assignment entry, each on_missing: refuse.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "kind",
+          "what",
+          "on_missing"
+        ],
+        "properties": {
+          "kind": {
+            "enum": [
+              "seed",
+              "assignment",
+              "socket",
+              "records",
+              "paths"
+            ]
+          },
+          "what": {
+            "type": "string"
+          },
+          "socket": {
+            "type": "string",
+            "description": "For kind socket: a consumes[].socket"
+          },
+          "on_missing": {
+            "enum": [
+              "refuse",
+              "continue"
+            ]
+          }
+        },
+        "if": {
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "enum": [
+                "seed",
+                "assignment"
+              ]
+            }
+          }
+        },
+        "then": {
+          "properties": {
+            "on_missing": {
+              "const": "refuse"
+            }
+          }
+        }
+      },
+      "allOf": [
+        {
+          "contains": {
+            "type": "object",
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "const": "seed"
+              }
+            }
+          },
+          "minContains": 1,
+          "maxContains": 1
+        },
+        {
+          "contains": {
+            "type": "object",
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "const": "assignment"
+              }
+            }
+          },
+          "minContains": 1,
+          "maxContains": 1
+        }
+      ]
+    },
+    "consumes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "socket",
+          "provider",
+          "calls",
+          "pin_policy",
+          "on_excess"
+        ],
+        "properties": {
+          "socket": {
+            "type": "string",
+            "pattern": "^[a-z0-9.-]+:[a-z0-9_-]+$",
+            "description": "<tool>:<socket id> from the tool's manifest (DEC-177)"
+          },
+          "provider": {
+            "oneOf": [
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "manifest",
+                  "tool",
+                  "version"
+                ],
+                "properties": {
+                  "manifest": {
+                    "const": "telosmith.manifest/1.0"
+                  },
+                  "tool": {
+                    "type": "string",
+                    "description": "the manifest's tool.id"
+                  },
+                  "version": {
+                    "type": "string",
+                    "description": "the manifest's tool.version"
+                  }
+                }
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "A pin to the provider's published manifest; null only while the provider has none, with prototype"
+          },
+          "prototype": {
+            "type": "string",
+            "description": "Locator of the answer shape coded against, when contract is null",
+            "minLength": 1
+          },
+          "calls": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "string"
+            },
+            "description": "MCP tool names, as listed in the provider manifest's mcp.tools"
+          },
+          "reader": {
+            "type": "string",
+            "description": "Which reader the agent runs as, where the Socket distinguishes readers"
+          },
+          "pin_policy": {
+            "enum": [
+              "pinned",
+              "current"
+            ]
+          },
+          "on_excess": {
+            "enum": [
+              "refuse",
+              "keep",
+              "cut"
+            ]
+          }
+        },
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "provider": {
+                  "type": "null"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "prototype"
+              ]
+            }
+          }
+        ]
+      }
+    },
+    "success_tests": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "statement",
+          "judge"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^T[0-9]+$"
+          },
+          "statement": {
+            "type": "string",
+            "minLength": 1
+          },
+          "judge": {
+            "enum": [
+              "check",
+              "review",
+              "owner"
+            ]
+          },
+          "requirement": {
+            "type": "string",
+            "pattern": "^[^@\\s]+@[^@\\s]+$",
+            "description": "The requirement record (Telosmith id@version) this test checks. Telosmith has no criterion-to-requirement relation yet, so nothing checks the link; a test without one is reported untraced"
+          }
+        }
+      }
+    },
+    "backend": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "preferred",
+        "acceptable"
+      ],
+      "properties": {
+        "preferred": {
+          "$ref": "#/$defs/backend"
+        },
+        "acceptable": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/backend"
+          }
+        }
+      }
+    },
+    "reports": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "results"
+      ],
+      "properties": {
+        "results": {
+          "type": "string",
+          "description": "Where run records and outputs go"
+        },
+        "deficiencies": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "to",
+            "route"
+          ],
+          "properties": {
+            "to": {
+              "type": "string",
+              "description": "The development agent's id"
+            },
+            "route": {
+              "type": "string",
+              "description": "handoff:<lane code>, record:<repo> (a Telosmith claim with its evidence, observed_on the run's pin) or a records-relative path"
+            }
+          }
+        },
+        "serves": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "For a dev agent: the operational agents it serves"
+        }
+      }
+    },
+    "version": {
+      "type": "string",
+      "minLength": 1,
+      "description": "The definition's own label (for example 0.1.0). The commit the runtime read it at is the pin; a run records both"
+    },
+    "basis": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "string",
+        "pattern": "^DEC-([0-9]{3}|[0-9]{8}-[0-9A-HJKMNP-TV-Z]{4})$"
+      },
+      "description": "Decision ids the request rests on. Grants nothing: the grant is the runtime's (kairos-infra), and effective authority is the intersection"
+    },
+    "requested_authority": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "read",
+        "write",
+        "decide",
+        "waits_for_owner",
+        "never"
+      ],
+      "description": "What the agent asks for. Default deny: anything not listed is not allowed. The runtime's grant and the assignment may narrow it, never widen it; effective authority is the intersection",
+      "properties": {
+        "read": {
+          "$ref": "#/$defs/grants"
+        },
+        "write": {
+          "$ref": "#/$defs/grants"
+        },
+        "decide": {
+          "$ref": "#/$defs/grants"
+        },
+        "waits_for_owner": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "never": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "budget": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Requested per-run limits; the grant may set lower ones",
+      "properties": {
+        "max_minutes": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "max_tokens": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "note": {
+          "type": "string"
+        }
+      }
+    },
+    "data_class": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "enum": [
+          "synthetic",
+          "public",
+          "owner-private"
+        ]
+      },
+      "description": "The classes of material the agent asks to handle; the grant decides which it gets"
+    },
+    "triggers": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "kind",
+          "what"
+        ],
+        "properties": {
+          "kind": {
+            "enum": [
+              "assignment",
+              "schedule",
+              "event"
+            ]
+          },
+          "what": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "outputs": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "what",
+          "where"
+        ],
+        "properties": {
+          "what": {
+            "type": "string"
+          },
+          "where": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "other"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "kind_note"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "ops"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "reports": {
+            "required": [
+              "results",
+              "deficiencies"
+            ]
+          }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "grants": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "what",
+          "enforced_by"
+        ],
+        "properties": {
+          "what": {
+            "type": "string"
+          },
+          "enforced_by": {
+            "enum": [
+              "runtime",
+              "agent"
+            ]
+          }
+        }
+      }
+    },
+    "backend": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "implementation"
+      ],
+      "properties": {
+        "implementation": {
+          "type": "string",
+          "description": "For example claude-code, codex, openai-api"
+        },
+        "model_family": {
+          "type": "string"
+        },
+        "note": {
+          "type": "string"
+        },
+        "tier": {
+          "type": "string",
+          "description": "For example a model tier or size the runtime maps to a model"
+        }
+      }
+    }
+  }
+}
