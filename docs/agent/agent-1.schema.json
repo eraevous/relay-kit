@@ -72,7 +72,7 @@
     "context": {
       "type": "array",
       "minItems": 2,
-      "description": "Ordered inputs each invocation rebuilds from. The seed and the assignment are always on_missing: refuse.",
+      "description": "Ordered inputs each invocation rebuilds from. Exactly one seed and one assignment entry, each on_missing: refuse.",
       "items": {
         "type": "object",
         "additionalProperties": false,
@@ -105,7 +105,47 @@
             ]
           }
         }
-      }
+      },
+      "allOf": [
+        {
+          "contains": {
+            "type": "object",
+            "required": [
+              "kind",
+              "on_missing"
+            ],
+            "properties": {
+              "kind": {
+                "const": "seed"
+              },
+              "on_missing": {
+                "const": "refuse"
+              }
+            }
+          },
+          "minContains": 1,
+          "maxContains": 1
+        },
+        {
+          "contains": {
+            "type": "object",
+            "required": [
+              "kind",
+              "on_missing"
+            ],
+            "properties": {
+              "kind": {
+                "const": "assignment"
+              },
+              "on_missing": {
+                "const": "refuse"
+              }
+            }
+          },
+          "minContains": 1,
+          "maxContains": 1
+        }
+      ]
     },
     "consumes": {
       "type": "array",
@@ -157,7 +197,8 @@
           },
           "prototype": {
             "type": "string",
-            "description": "Locator of the answer shape coded against, when contract is null"
+            "description": "Locator of the answer shape coded against, when contract is null",
+            "minLength": 1
           },
           "calls": {
             "type": "array",

@@ -131,7 +131,7 @@ shows up on both sides. (This answers Prospero's gap G7.)
 
 `context` entries are ordered. Each has a `kind` (`seed`, `assignment`, `socket`, `records`, `paths`)
 and an `on_missing`: `refuse` (the run does not start) or `continue` (it starts and the run record says
-what was missing). The seed and the assignment are always `refuse`.
+what was missing). A definition has exactly one `seed` and one `assignment` entry, and both are `refuse`; the schema checks it.
 
 ## 6. Authority and success tests
 
