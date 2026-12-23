@@ -3,7 +3,7 @@
   "id": "anamnesis/synthesiser",
   "version": "0.1.0",
   "kind": "ops",
-  "purpose": "Retrieve the passages relevant to an assignment's topic and admit a synthesis as a derived library item that cites every source it rests on, so a consumer can use it as a map and quote the sources instead. EXAMPLE for the agent@1 draft; not authorized to run. The synthesis operation does not exist yet (Prospero gap G6).",
+  "purpose": "Retrieve the passages relevant to an assignment's topic and admit a synthesis as a derived library item that cites every source it rests on, so a consumer can use it as a map and quote the sources instead. EXAMPLE for the agent@1 draft; not authorized to run. The write half has no Socket yet: eraevous/anamnesis#47 serves four read tools only, and admission is the owner's Library.admit call, refused for anyone not in library.json admitters. An admit Socket would be Anamnesis's own work, after Zach decides it (Prospero gap G6).",
   "purpose_refs": [],
   "seed": {
     "path": "agents/synthesiser.seed.md"
@@ -21,7 +21,7 @@
     },
     {
       "kind": "socket",
-      "what": "search and pinned reads over the named libraries",
+      "what": "search and pinned reads over the named libraries, as a reader named in each library's library.json readers; a hosted-model reader (hosted_model: true), so local-only items are withheld from it",
       "socket": "anamnesis:library",
       "on_missing": "refuse"
     },
@@ -35,13 +35,13 @@
     {
       "socket": "anamnesis:library",
       "provider": null,
-      "prototype": "eraevous/anamnesis#47 answer shape",
+      "prototype": "eraevous/anamnesis#47 at 1c57ea9, answer shape (reader names as in its build_demo library)",
       "calls": [
         "library_search",
         "library_get",
         "library_describe"
       ],
-      "reader": "local",
+      "reader": "lane",
       "pin_policy": "pinned",
       "on_excess": "cut"
     }
@@ -55,8 +55,8 @@
     ],
     "write": [
       {
-        "what": "one derived item per run, admitted to the named library, citing its sources",
-        "enforced_by": "runtime"
+        "what": "one derived item per run, admitted to the named library with derived_from naming its sources. This needs an admit Socket that doesn't exist: #47 serves no write tool. The library itself refuses an admitter it doesn't list, but nothing limits a run to one item, so until an admit Socket enforces that, it is the agent's discipline",
+        "enforced_by": "agent"
       },
       {
         "what": "deficiency handoffs to the Anamnesis development lane",
@@ -70,13 +70,14 @@
       }
     ],
     "waits_for_owner": [
+      "being listed as an admitter of the named library (library.json admitters; create sets it to the owner alone)",
       "quoting any passage in a public place",
       "reading any corpus the authorizing decision doesn't name"
     ],
     "never": [
       "copy, commit or upload source material outside the library",
       "write to the Anamnesis repository's code, tests or records",
-      "admit an original item, or change one"
+      "admit an original item (an admission with no derived_from is an original by definition), or change one; agent discipline: Library.admit doesn't refuse it, and only an admit Socket could"
     ]
   },
   "success_tests": [
@@ -87,7 +88,7 @@
     },
     {
       "id": "T2",
-      "statement": "The derived item records every source it rests on (derived_from_complete is true)",
+      "statement": "The admission's sources (admissions.jsonl) are exactly the items of the passages the run record lists as read and cited; not derived_from_complete, which says only whether the current reader may list every source",
       "judge": "check"
     },
     {
@@ -97,7 +98,7 @@
     },
     {
       "id": "T4",
-      "statement": "Search results cut by the Socket are listed with a count in the run record",
+      "statement": "The run record lists, per search, the results the Socket dropped (total minus the hits returned) and every passage returned with cut: true",
       "judge": "check"
     },
     {
@@ -110,7 +111,7 @@
     "preferred": {
       "implementation": "claude-code",
       "model_family": "anthropic",
-      "note": "running as the local reader"
+      "note": "a hosted model, so it runs as a hosted-model reader and never sees local-only items"
     },
     "acceptable": [
       {
@@ -128,7 +129,7 @@
   },
   "budget": {
     "max_minutes": 45,
-    "note": "one derived item per run"
+    "note": "one derived item per run, by the agent's discipline until an admit Socket enforces it"
   },
   "data_class": [
     "synthetic",

@@ -129,6 +129,13 @@ with no manifest yet (neither Anamnesis nor Prospero has one today) is named wit
 is visible: a checker can list every agent that depends on an unpinned Socket, and the change that pins it
 shows up on both sides. (This answers Prospero's gap G7.)
 
+A definition can also request something no Socket serves yet. Then it says so in the entry's `what`, and
+the entry is `enforced_by: agent` until a Socket refuses what it must. The Anamnesis example does this for
+its write: Anamnesis#47 serves only read tools (`library_describe`, `library_list`, `library_search`,
+`library_get`), and admission is the owner's own `Library.admit` call, open only to the library's
+`admitters`. So that example waits for the owner to list it as an admitter and needs an admit Socket
+that Anamnesis hasn't built (HO-RK-20261223-KV46).
+
 `context` entries are ordered. Each has a `kind` (`seed`, `assignment`, `socket`, `records`, `paths`)
 and an `on_missing`: `refuse` (the run does not start) or `continue` (it starts and the run record says
 what was missing). A definition has exactly one `seed` and one `assignment` entry, and both are `refuse`; the schema checks it.
