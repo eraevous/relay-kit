@@ -1,0 +1,48 @@
+# Kate's review route (HO-RK-20261227-1F3V). A TEMPLATE kept in relay-kit; it does nothing here.
+# Copy it to .github/workflows/kate-review.yml in eraevous/kate-review, with kate_review.py at the
+# repository root (README.md beside this file has the steps).
+#
+# Secrets (in eraevous/kate-review only): KATE_REVIEW_TOKEN (the kairos-kate-reviewer classic `repo`
+# token, expires about 2027-03-27) and OPENAI_API_KEY. Variable: OPENAI_MODEL. Optional: KATE_REVIEW_MAX.
+# The repository's own GITHUB_TOKEN is read-only (contents: read) and is used only to check out.
+name: kate-review
+on:
+  schedule:
+    - cron: "41 */2 * * *"   # every two hours at :41 UTC
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: "Optional: one PR as OWNER/NAME#N (must be in the script's REPOS)"
+        default: ""
+      dry_run:
+        description: "List candidates only: no model call, no comment"
+        type: boolean
+        default: false
+concurrency:
+  group: kate-review
+  cancel-in-progress: false
+permissions:
+  contents: read
+jobs:
+  review:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Review ready PR heads
+        env:
+          KATE_REVIEW_TOKEN: ${{ secrets.KATE_REVIEW_TOKEN }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          OPENAI_MODEL: ${{ vars.OPENAI_MODEL }}
+          KATE_REVIEW_MAX: ${{ vars.KATE_REVIEW_MAX || '4' }}
+          PR: ${{ github.event.inputs.pr }}
+          DRY_RUN: ${{ github.event.inputs.dry_run }}
+        run: |
+          set --
+          if [ -n "$PR" ]; then set -- "$@" --pr "$PR"; fi
+          if [ "$DRY_RUN" = "true" ]; then set -- "$@" --dry-run; fi
+          python3 -I kate_review.py "$@"
